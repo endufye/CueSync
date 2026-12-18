@@ -44,14 +44,13 @@ class CueNotificationListenerService : NotificationListenerService() {
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         val bigText = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-        val combinedLower = "$title $text$bigText".lowercase(Locale.getDefault())
+        val combinedLower = "$title $text $bigText".lowercase(Locale.getDefault())
         val pkg = sbn.packageName.orEmpty()
         val now = System.currentTimeMillis()
 
         for (scenario in candidates) {
             val trigger = scenario.trigger
-            val pkgFilter = trigger.packageFilter.trim()
-            if (pkgFilter.isNotEmpty() && !pkg.contains(pkgFilter, ignoreCase = true)) {
+            if (!matchesPackageFilter(pkg, trigger.packageFilter)) {
                 continue
             }
 
@@ -74,6 +73,21 @@ class CueNotificationListenerService : NotificationListenerService() {
                 "Matched '${scenario.name}' from $pkg (cooldown=${trigger.cooldownSeconds}s)"
             )
             ActionExecutor.runScenario(applicationContext, scenario)
+        }
+    }
+
+    private fun matchesPackageFilter(packageName: String, rawFilter: String): Boolean {
+        val filter = rawFilter.trim().lowercase(Locale.US)
+        if (filter.isEmpty()) return true
+        val pkg = packageName.trim().lowercase(Locale.US)
+        if (pkg.isEmpty()) return false
+
+        return if ('.' in filter) {
+            // Exact package or strict prefix (e.g. "com.whatsapp" does NOT match "evil.com.whatsapp.x")
+            pkg == filter || pkg.startsWith("$filter.")
+        } else {
+            // Short app name matches only a full dot-separated package segment (e.g. "telegram" -> "org.telegram.messenger")
+            pkg.split('.').any { it == filter }
         }
     }
 
