@@ -1,0 +1,44 @@
+[Unit]
+Description=CueSync Ultra-Light WebSocket Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cuesync
+Group=cuesync
+
+# Allows binding :80 for Let's Encrypt HTTP-01 without running as root
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+Environment=GOMEMLIMIT=32MiB
+Environment=GOGC=50
+Environment=RELAY_ADDR=:8443
+Environment=RELAY_ACME_ADDR=:80
+Environment=RELAY_DOMAIN=app.ficha.website
+Environment=RELAY_CERT_DIR=/var/lib/cuesync-relay/certs
+Environment=RELAY_CACHE_DIR=/var/lib/cuesync-relay/cache
+Environment=RELAY_MAX_CACHE_MB=120
+Environment=RELAY_MEDIA_TTL_SEC=300
+
+ExecStart=/usr/local/bin/cuesync-relay
+
+Restart=on-failure
+RestartSec=3
+
+# Hard RAM & resource caps to protect host services (Amnezia / Docker)
+MemoryHigh=40M
+MemoryMax=50M
+TasksMax=64
+LimitNOFILE=4096
+
+# Filesystem & privilege hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/cuesync-relay
+
+[Install]
+WantedBy=multi-user.target
