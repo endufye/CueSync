@@ -86,7 +86,14 @@ object ActionExecutor {
             startedAtMs = System.currentTimeMillis(),
             actionsCount = scenario.actions.size
         )
-        return launchTrackedRun(appCtx, info, scenario.executionMode, scenario.actions)
+        return launchTrackedRun(
+            appCtx = appCtx,
+            info = info,
+            mode = scenario.executionMode,
+            actions = scenario.actions,
+            postAction = scenario.postAction,
+            postActionDurationMs = scenario.postActionDurationMs
+        )
     }
 
     fun runSingleAction(context: Context, action: CueAction, title: String): String {
@@ -100,21 +107,33 @@ object ActionExecutor {
             startedAtMs = System.currentTimeMillis(),
             actionsCount = 1
         )
-        return launchTrackedRun(appCtx, info, ExecutionMode.SEQUENTIAL, listOf(action))
+        return launchTrackedRun(
+            appCtx = appCtx,
+            info = info,
+            mode = ExecutionMode.SEQUENTIAL,
+            actions = listOf(action),
+            postAction = PostScenarioAction.NONE,
+            postActionDurationMs = 0L
+        )
     }
 
     private fun launchTrackedRun(
         appCtx: Context,
         info: ActiveRunInfo,
         mode: ExecutionMode,
-        actions: List<CueAction>
+        actions: List<CueAction>,
+        postAction: PostScenarioAction,
+        postActionDurationMs: Long
     ): String {
         val restoreFlag = AtomicBoolean(false)
         acquireWakeLock(appCtx)
         ExecutionForegroundService.startOrUpdate(appCtx)
 
         val job = scope.launch {
-            AppLogger.i("Exec", "Started run '${info.title}' (id=${info.runId.take(6)}, mode=$mode, actions=${actions.size})")
+            AppLogger.i(
+                "Exec",
+                "Started run '${info.title}' (id=${info.runId.take(6)}, mode=$mode, actions=${actions.size}, post=$postAction)"
+            )
             try {
                 if (mode == ExecutionMode.PARALLEL) {
                     coroutineScope {
@@ -129,6 +148,25 @@ object ActionExecutor {
                         executeAction(appCtx, info.runId, idx + 1, actions.size, action, restoreFlag)
                     }
                 }
+
+                if (postAction != PostScenarioAction.NONE) {
+                    // Restore volume before power-off / reboot so audio level isn't left changed
+                    if ((postAction == PostScenarioAction.ROOT_SHUTDOWN || postAction == PostScenarioAction.ROOT_REBOOT) &&
+                        restoreFlag.compareAndSet(true, false)
+                    ) {
+                        volumeGuard?.restoreAll()
+                    }
+                    overlayManager?.let { om ->
+                        PostActionRunner.execute(
+                            context = appCtx,
+                            runId = info.runId,
+                            postAction = postAction,
+                            durationMs = postActionDurationMs,
+                            overlayManager = om
+                        )
+                    }
+                }
+
                 AppLogger.i("Exec", "Completed run '${info.title}' (${info.runId.take(6)})")
             } catch (_: CancellationException) {
                 AppLogger.i("Exec", "Cancelled run '${info.title}' (${info.runId.take(6)})")
@@ -232,7 +270,7 @@ object ActionExecutor {
     ) {
         AppLogger.i(
             "Exec",
-            "Step $stepIndex/$totalSteps: ${action.type} (delay=${action.delayBeforeMs}ms, stream=${action.stream}, media=${action.mediaFileName ?: "-"}, dur=${action.durationMs}ms)"
+            "Step $stepIndex/$totalSteps:${action.type} (delay=${action.delayBeforeMs}ms, stream=${action.stream}, media=${action.mediaFileName ?: "-"}, dur=${action.durationMs}ms)"
         )
 
         if (action.delayBeforeMs > 0L) {
@@ -359,7 +397,7 @@ object ActionExecutor {
                 val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CueSync:ActionExec").apply {
                     setReferenceCounted(false)
-                    acquire(5 * 60 * 1000L) // Max 5 min safety cap
+                    acquire(5 * 60 * 1000L)
                 }
             }
         }
