@@ -74,7 +74,27 @@
             </intent-filter>
         </activity>
 
-        <!-- Registered now so the Stage 1 Permission Wizard can verify and open system access -->
+        <!-- Active scenario execution FGS with persistent Kill-Switch (0 MB when idle) -->
+        <service
+            android:name=".engine.ExecutionForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-triggered scenario execution with persistent Kill-Switch notification." />
+        </service>
+
+        <!-- Exact alarm & notification Kill-Switch receiver -->
+        <receiver
+            android:name=".engine.ScenarioAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.cuesync.app.ACTION_FIRE_SCENARIO" />
+                <action android:name="org.cuesync.app.ACTION_KILL_ALL" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Notification trigger listener (Stage 3) -->
         <service
             android:name=".triggers.CueNotificationListenerService"
             android:exported="true"
