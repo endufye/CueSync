@@ -47,6 +47,14 @@ class BluetoothSessionService : Service() {
             serviceRunning = false
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+            return START_NOT_STICKY
+        }
+
+        // Prevent stuck FGS if session already finished before onStartCommand ran
+        if (BtSessionManager.uiState.value.state == BtConnectionState.IDLE) {
+            serviceRunning = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
         }
 
         return START_NOT_STICKY
@@ -110,7 +118,6 @@ class BluetoothSessionService : Service() {
 
         fun stop(context: Context) {
             val appCtx = context.applicationContext
-            if (!serviceRunning) return
             serviceRunning = false
             runCatching {
                 appCtx.stopService(Intent(appCtx, BluetoothSessionService::class.java))
