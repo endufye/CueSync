@@ -21,6 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.cuesync.app.core.AppLogger
@@ -42,6 +44,7 @@ class HardwareEffects(private val context: Context) {
     private val activeAudioTracks = CopyOnWriteArrayList<AudioTrack>()
     private val activeMediaPlayers = CopyOnWriteArrayList<MediaPlayer>()
 
+    private val ttsMutex = Mutex()
     private val ttsLock = Any()
     @Volatile
     private var tts: TextToSpeech? = null
@@ -297,7 +300,6 @@ class HardwareEffects(private val context: Context) {
 
             while (isActive && System.currentTimeMillis() - start < targetDuration) {
                 val elapsed = System.currentTimeMillis() - start
-                // 300ms startup grace window for slow audio HALs on Android 15-17
                 if (!loop && elapsed > 300L && !player.isPlaying) break
                 if (effectiveFade > 0L) {
                     val vol = (0.05f + 0.95f * (elapsed.toFloat() / effectiveFade.toFloat()))
@@ -454,7 +456,7 @@ class HardwareEffects(private val context: Context) {
         return out
     }
 
-    // ===================== TEXT TO SPEECH =====================
+    // ===================== TEXT TO SPEECH (SERIALIZED) =====================
 
     suspend fun runTts(
         text: String,
@@ -464,58 +466,61 @@ class HardwareEffects(private val context: Context) {
     ) {
         val clean = text.trim()
         if (clean.isEmpty()) {
-            AppLogger.w("TTS", "Skipped TTS: text is empty. Did you mean Sound (MP3) instead of Voice (TTS)?")
+            AppLogger.w("TTS", "Skipped TTS: text is empty.")
             return
         }
 
-        val engine = getOrInitTts() ?: run {
-            AppLogger.w("TTS", "TextToSpeech engine unavailable on this device.")
-            return
-        }
-
-        val done = CompletableDeferred<Unit>()
-        activeTtsDeferred = done
-        val utteranceId = "cue_${UUID.randomUUID()}"
-
-        try {
-            engine.setAudioAttributes(buildAudioAttributes(stream))
-            engine.setSpeechRate(speechRate.coerceIn(0.4f, 2.5f))
-            engine.setPitch(pitch.coerceIn(0.4f, 2.0f))
-            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String?) = Unit
-                override fun onDone(id: String?) {
-                    if (id == utteranceId) done.complete(Unit)
-                }
-                @Deprecated("Required override for older Android APIs")
-                override fun onError(id: String?) {
-                    if (id == utteranceId) done.complete(Unit)
-                }
-                override fun onError(id: String?, errorCode: Int) {
-                    if (id == utteranceId) done.complete(Unit)
-                }
-            })
-
-            val params = Bundle().apply {
-                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
-            }
-            val result = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
-            if (result != TextToSpeech.SUCCESS) {
-                AppLogger.w("TTS", "TTS speak() returned $result")
-                done.complete(Unit)
-            } else {
-                AppLogger.i("TTS", "Speaking '${clean.take(40)}' on $stream (${streamVolumeInfo(stream)})")
+        // Serialize concurrent TTS actions so listeners/engine don't collide in parallel mode
+        ttsMutex.withLock {
+            val engine = getOrInitTts() ?: run {
+                AppLogger.w("TTS", "TextToSpeech engine unavailable on this device.")
+                return
             }
 
-            withTimeoutOrNull(30_000L) {
-                while (currentCoroutineContext().isActive && !done.isCompleted) {
-                    delay(50L)
+            val done = CompletableDeferred<Unit>()
+            activeTtsDeferred = done
+            val utteranceId = "cue_${UUID.randomUUID()}"
+
+            try {
+                engine.setAudioAttributes(buildAudioAttributes(stream))
+                engine.setSpeechRate(speechRate.coerceIn(0.4f, 2.5f))
+                engine.setPitch(pitch.coerceIn(0.4f, 2.0f))
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) = Unit
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId) done.complete(Unit)
+                    }
+                    @Deprecated("Required override for older Android APIs")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId) done.complete(Unit)
+                    }
+                    override fun onError(id: String?, errorCode: Int) {
+                        if (id == utteranceId) done.complete(Unit)
+                    }
+                })
+
+                val params = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
                 }
+                val result = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+                if (result != TextToSpeech.SUCCESS) {
+                    AppLogger.w("TTS", "TTS speak() returned $result")
+                    done.complete(Unit)
+                } else {
+                    AppLogger.i("TTS", "Speaking ${clean.length} chars on $stream (${streamVolumeInfo(stream)})")
+                }
+
+                withTimeoutOrNull(30_000L) {
+                    while (currentCoroutineContext().isActive && !done.isCompleted) {
+                        delay(50L)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                runCatching { engine.stop() }
+                throw ce
+            } finally {
+                if (activeTtsDeferred === done) activeTtsDeferred = null
             }
-        } catch (ce: CancellationException) {
-            runCatching { engine.stop() }
-            throw ce
-        } finally {
-            if (activeTtsDeferred === done) activeTtsDeferred = null
         }
     }
 
