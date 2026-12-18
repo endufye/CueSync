@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.cuesync.app.R
+import org.cuesync.app.bt.BtSessionManager
 import org.cuesync.app.core.AppLogger
 import org.cuesync.app.core.PermissionHelper
 import org.cuesync.app.triggers.TriggerMonitorService
@@ -150,7 +151,6 @@ object ActionExecutor {
                 }
 
                 if (postAction != PostScenarioAction.NONE) {
-                    // Restore volume before power-off / reboot so audio level isn't left changed
                     if ((postAction == PostScenarioAction.ROOT_SHUTDOWN || postAction == PostScenarioAction.ROOT_REBOOT) &&
                         restoreFlag.compareAndSet(true, false)
                     ) {
@@ -198,16 +198,17 @@ object ActionExecutor {
         matching.forEach { stopRun(context, it.info.runId) }
     }
 
-    /** Emergency Kill-Switch: stops ALL running actions, restores volume, cancels timers and trigger monitor. */
+    /** Emergency Kill-Switch: stops ALL running actions, restores volume, cancels timers, triggers and BT session. */
     fun stopAll(
         context: Context,
         cancelAlarms: Boolean = true,
-        stopTriggerMonitor: Boolean = true
+        stopTriggerMonitor: Boolean = true,
+        disconnectBt: Boolean = true
     ) {
         val appCtx = context.applicationContext
         AppLogger.w(
             "KillSwitch",
-            "EMERGENCY STOP ALL triggered (cancelAlarms=$cancelAlarms, stopTriggers=$stopTriggerMonitor)"
+            "EMERGENCY STOP ALL triggered (cancelAlarms=$cancelAlarms, stopTriggers=$stopTriggerMonitor, disconnectBt=$disconnectBt)"
         )
 
         val entries = activeMap.values.toList()
@@ -223,6 +224,11 @@ object ActionExecutor {
         }
         if (stopTriggerMonitor) {
             TriggerMonitorService.stop(appCtx)
+        }
+        if (disconnectBt) {
+            scope.launch(Dispatchers.IO) {
+                BtSessionManager.disconnect(appCtx)
+            }
         }
 
         releaseWakeLock()
@@ -270,7 +276,7 @@ object ActionExecutor {
     ) {
         AppLogger.i(
             "Exec",
-            "Step $stepIndex/$totalSteps:${action.type} (delay=${action.delayBeforeMs}ms, stream=${action.stream}, media=${action.mediaFileName ?: "-"}, dur=${action.durationMs}ms)"
+            "Step $stepIndex/$totalSteps: ${action.type} (delay=${action.delayBeforeMs}ms, stream=${action.stream}, media=${action.mediaFileName ?: "-"}, dur=${action.durationMs}ms)"
         )
 
         if (action.delayBeforeMs > 0L) {
