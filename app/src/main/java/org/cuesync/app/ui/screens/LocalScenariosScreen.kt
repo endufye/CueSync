@@ -28,20 +28,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AlarmOff
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Vibration
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,9 +63,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,7 +76,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.cuesync.app.core.AppPrefs
+import org.cuesync.app.core.PermissionHelper
 import org.cuesync.app.engine.ActionExecutor
 import org.cuesync.app.engine.ActionType
 import org.cuesync.app.engine.AudioStreamType
@@ -85,12 +90,17 @@ import org.cuesync.app.engine.CueScenario
 import org.cuesync.app.engine.ExecutionMode
 import org.cuesync.app.engine.MediaImportResult
 import org.cuesync.app.engine.OverlayMode
+import org.cuesync.app.engine.PresetBackupManager
+import org.cuesync.app.engine.PresetExportResult
+import org.cuesync.app.engine.PresetImportResult
 import org.cuesync.app.engine.ScenarioAlarmScheduler
 import org.cuesync.app.engine.ScenarioRepository
 import org.cuesync.app.engine.ScenarioTrigger
 import org.cuesync.app.engine.TorchPattern
 import org.cuesync.app.engine.TriggerType
 import org.cuesync.app.engine.VibratePreset
+import org.cuesync.app.triggers.CueNotificationListenerService
+import org.cuesync.app.triggers.TriggerMonitorService
 import org.cuesync.app.ui.theme.CueColors
 import org.cuesync.app.ui.theme.NeonCard
 import org.cuesync.app.ui.theme.StatusPill
@@ -105,12 +115,28 @@ private fun tr(isRu: Boolean, en: String, ru: String): String = if (isRu) ru els
 @Composable
 fun LocalScenariosScreen(languageCode: String) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isRu = languageCode == AppPrefs.LANG_RU
 
     val scenarios by ScenarioRepository.scenarios.collectAsState()
     val activeRuns by ActionExecutor.activeRuns.collectAsState()
+    val triggerMonitorRunning by TriggerMonitorService.isRunning.collectAsState()
+    val notifListenerConnected by CueNotificationListenerService.isConnected.collectAsState()
+
     val armedScenarios = remember(scenarios) {
         scenarios.filter { it.armedAtEpochMs != null }
+    }
+    val dynamicTriggerCount = remember(scenarios) {
+        scenarios.count { sc ->
+            sc.enabled && sc.trigger.type in setOf(
+                TriggerType.SCREEN_UNLOCK,
+                TriggerType.CHARGING,
+                TriggerType.SHAKE
+            )
+        }
+    }
+    val notifTriggerCount = remember(scenarios) {
+        scenarios.count { sc -> sc.enabled && sc.trigger.type == TriggerType.NOTIFICATION }
     }
 
     var editingScenario by remember { mutableStateOf<CueScenario?>(null) }
@@ -119,6 +145,70 @@ fun LocalScenariosScreen(languageCode: String) {
     val volumeGuard = remember(context) { ActionExecutor.getVolumeGuard(context) }
     var alarmVol by remember { mutableFloatStateOf(volumeGuard.getVolumePercent(AudioStreamType.ALARM).toFloat()) }
     var musicVol by remember { mutableFloatStateOf(volumeGuard.getVolumePercent(AudioStreamType.MUSIC).toFloat()) }
+
+    // Preset Export / Import launchers
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                PresetBackupManager.exportToJsonUri(context, uri, ScenarioRepository.scenarios.value)
+            }
+            val msg = when (res) {
+                is PresetExportResult.Success -> tr(
+                    isRu,
+                    "Exported ${res.scenariosCount} scenario(s) to JSON",
+                    "Экспортировано сценариев в JSON: ${res.scenariosCount}"
+                )
+                is PresetExportResult.Error -> res.reason
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                PresetBackupManager.exportToZipUri(context, uri, ScenarioRepository.scenarios.value)
+            }
+            val msg = when (res) {
+                is PresetExportResult.Success -> tr(
+                    isRu,
+                    "Exported ${res.scenariosCount} scenario(s) + ${res.mediaCount} media file(s) to ZIP",
+                    "В ZIP сохранено: ${res.scenariosCount} сцен. и ${res.mediaCount} медиа"
+                )
+                is PresetExportResult.Error -> res.reason
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val importPresetLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                PresetBackupManager.importFromUri(context, uri)
+            }
+            if (res is PresetImportResult.Success && TriggerMonitorService.isRunning.value) {
+                TriggerMonitorService.startOrRefresh(context)
+            }
+            val msg = when (res) {
+                is PresetImportResult.Success -> tr(
+                    isRu,
+                    "Imported ${res.scenariosCount} scenario(s) and ${res.mediaCount} media file(s)",
+                    "Импортировано: ${res.scenariosCount} сцен. и ${res.mediaCount} медиа"
+                )
+                is PresetImportResult.Error -> res.reason
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -144,8 +234,8 @@ fun LocalScenariosScreen(languageCode: String) {
                     Text(
                         text = tr(
                             isRu,
-                            "Build action chains, test effects, or arm exact timers.",
-                            "Цепочки действий, тест эффектов и точные таймеры."
+                            "If -> Then triggers, exact timers, presets & action chains.",
+                            "Триггеры «Если → То», таймеры, пресеты и цепочки действий."
                         ),
                         color = CueColors.TextSecondary,
                         fontSize = 13.sp
@@ -315,6 +405,194 @@ fun LocalScenariosScreen(languageCode: String) {
             }
         }
 
+        // Stage 3: Trigger Monitor & Notification Listener Status Card
+        item {
+            val notifPermOk = PermissionHelper.isNotificationListenerEnabled(context)
+            NeonCard(
+                modifier = Modifier.fillMaxWidth(),
+                borderColor = if (triggerMonitorRunning) {
+                    CueColors.NeonGreen.copy(alpha = 0.65f)
+                } else {
+                    CueColors.BorderSubtle
+                }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Sensors,
+                            contentDescription = null,
+                            tint = if (triggerMonitorRunning) CueColors.NeonGreen else CueColors.NeonCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = tr(isRu, "Trigger Monitor", "Монитор триггеров"),
+                                color = CueColors.TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (triggerMonitorRunning) {
+                                    tr(
+                                        isRu,
+                                        "Active • unlock / charge / shake ($dynamicTriggerCount)",
+                                        "Активен • разблок. / зарядка / тряска ($dynamicTriggerCount)"
+                                    )
+                                } else {
+                                    tr(
+                                        isRu,
+                                        "Idle (0 MB) • unlock / charge / shake ($dynamicTriggerCount)",
+                                        "Выключен (0 МБ) • разблок. / зарядка / тряска ($dynamicTriggerCount)"
+                                    )
+                                },
+                                color = if (triggerMonitorRunning) CueColors.NeonGreen else CueColors.TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
+                    Switch(
+                        checked = triggerMonitorRunning,
+                        onCheckedChange = { enable ->
+                            if (enable) {
+                                TriggerMonitorService.startOrRefresh(context)
+                            } else {
+                                TriggerMonitorService.stop(context)
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = CueColors.BgObsidian,
+                            checkedTrackColor = CueColors.NeonGreen
+                        )
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = if (notifPermOk) CueColors.NeonCyan else CueColors.NeonAmber,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = tr(
+                                isRu,
+                                "Notification triggers ($notifTriggerCount): ${
+                                    when {
+                                        notifListenerConnected -> "Connected"
+                                        notifPermOk -> "Granted"
+                                        else -> "Access needed"
+                                    }
+                                }",
+                                "Триггеры уведомлений ($notifTriggerCount): ${
+                                    when {
+                                        notifListenerConnected -> "Подключено"
+                                        notifPermOk -> "Выдано"
+                                        else -> "Нет доступа"
+                                    }
+                                }"
+                            ),
+                            color = CueColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    if (!notifPermOk) {
+                        OutlinedButton(
+                            onClick = { PermissionHelper.openNotificationListenerSettings(context) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            border = BorderStroke(1.dp, CueColors.NeonAmber),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.NeonAmber)
+                        ) {
+                            Text(tr(isRu, "Grant", "Выдать"), fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Stage 3: Preset Export / Import (.json / .zip)
+        item {
+            NeonCard(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = tr(isRu, "Presets Backup & Share", "Экспорт и импорт пресетов"),
+                    color = CueColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { exportJsonLauncher.launch("cuesync-presets.json") },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        border = BorderStroke(1.dp, CueColors.BorderSubtle),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.TextPrimary)
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("JSON", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    OutlinedButton(
+                        onClick = { exportZipLauncher.launch("cuesync-bundle.zip") },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        border = BorderStroke(1.dp, CueColors.NeonViolet.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.NeonViolet)
+                    ) {
+                        Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("ZIP+Media", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Button(
+                        onClick = {
+                            importPresetLauncher.launch(
+                                arrayOf("application/json", "application/zip", "application/octet-stream", "*/*")
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CueColors.SurfaceElevated,
+                            contentColor = CueColors.NeonCyan
+                        )
+                    ) {
+                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr(isRu, "Import", "Импорт"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
         // Quick Test & Live Volume Deck (collapsible)
         item {
             NeonCard(
@@ -404,8 +682,8 @@ fun LocalScenariosScreen(languageCode: String) {
                                     CueAction(
                                         type = ActionType.SOUND,
                                         builtInSound = BuiltInSoundId.RADAR_PING,
-                                        stream = AudioStreamType.ALARM,
-                                        durationMs = 1500L
+                                        stream = AudioStreamType.MUSIC,
+                                        durationMs = 1200L
                                     ),
                                     tr(isRu, "Quick Ping", "Тест звука")
                                 )
@@ -505,12 +783,19 @@ fun LocalScenariosScreen(languageCode: String) {
                 val isArmed = scenario.armedAtEpochMs != null
                 val canArm = scenario.trigger.type == TriggerType.COUNTDOWN_SECONDS ||
                     scenario.trigger.type == TriggerType.EXACT_TIME
+                val isAutoTrigger = scenario.trigger.type in setOf(
+                    TriggerType.NOTIFICATION,
+                    TriggerType.SCREEN_UNLOCK,
+                    TriggerType.CHARGING,
+                    TriggerType.SHAKE
+                )
 
                 NeonCard(
                     modifier = Modifier.fillMaxWidth(),
                     borderColor = when {
                         isScenarioRunning -> CueColors.NeonCyan
                         isArmed -> CueColors.NeonAmber
+                        isAutoTrigger && scenario.enabled -> CueColors.NeonGreen.copy(alpha = 0.5f)
                         else -> CueColors.BorderSubtle
                     }
                 ) {
@@ -522,7 +807,7 @@ fun LocalScenariosScreen(languageCode: String) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = scenario.name,
-                                color = CueColors.TextPrimary,
+                                color = if (scenario.enabled) CueColors.TextPrimary else CueColors.TextSecondary,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -538,12 +823,31 @@ fun LocalScenariosScreen(languageCode: String) {
                                 )
                                 StatusPill(
                                     text = triggerLabel(scenario.trigger, isRu),
-                                    accentColor = if (isArmed) CueColors.NeonAmber else CueColors.NeonCyan
+                                    accentColor = when {
+                                        isArmed -> CueColors.NeonAmber
+                                        isAutoTrigger && scenario.enabled -> CueColors.NeonGreen
+                                        else -> CueColors.NeonCyan
+                                    }
                                 )
                             }
                         }
 
-                        Row {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isAutoTrigger) {
+                                Switch(
+                                    checked = scenario.enabled,
+                                    onCheckedChange = { checked ->
+                                        ScenarioRepository.upsert(scenario.copy(enabled = checked))
+                                        if (TriggerMonitorService.isRunning.value) {
+                                            TriggerMonitorService.startOrRefresh(context)
+                                        }
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = CueColors.BgObsidian,
+                                        checkedTrackColor = CueColors.NeonGreen
+                                    )
+                                )
+                            }
                             IconButton(onClick = { editingScenario = scenario }) {
                                 Icon(
                                     Icons.Rounded.Edit,
@@ -555,6 +859,9 @@ fun LocalScenariosScreen(languageCode: String) {
                                 if (isScenarioRunning) ActionExecutor.stopScenario(context, scenario.id)
                                 if (isArmed) ScenarioAlarmScheduler.cancelScenario(context, scenario.id)
                                 ScenarioRepository.delete(scenario.id)
+                                if (TriggerMonitorService.isRunning.value) {
+                                    TriggerMonitorService.startOrRefresh(context)
+                                }
                             }) {
                                 Icon(
                                     Icons.Rounded.DeleteOutline,
@@ -563,6 +870,15 @@ fun LocalScenariosScreen(languageCode: String) {
                                 )
                             }
                         }
+                    }
+
+                    if (isAutoTrigger) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = triggerDetailsText(scenario.trigger, isRu),
+                            color = CueColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
                     }
 
                     if (scenario.actions.isNotEmpty()) {
@@ -677,6 +993,9 @@ fun LocalScenariosScreen(languageCode: String) {
             onDismiss = { editingScenario = null },
             onSave = { updated ->
                 ScenarioRepository.upsert(updated)
+                if (TriggerMonitorService.isRunning.value) {
+                    TriggerMonitorService.startOrRefresh(context)
+                }
                 editingScenario = null
             }
         )
@@ -715,6 +1034,9 @@ private fun ScenarioEditorDialog(
     var countdownText by remember { mutableStateOf(initial.trigger.countdownSeconds.toString()) }
     var hourText by remember { mutableStateOf(initial.trigger.hour.toString().padStart(2, '0')) }
     var minuteText by remember { mutableStateOf(initial.trigger.minute.toString().padStart(2, '0')) }
+    var packageFilter by remember { mutableStateOf(initial.trigger.packageFilter) }
+    var keywordFilter by remember { mutableStateOf(initial.trigger.keywordFilter) }
+    var cooldownText by remember { mutableStateOf(initial.trigger.cooldownSeconds.toString()) }
     var actions by remember { mutableStateOf(initial.actions) }
 
     var editingActionIndex by remember { mutableStateOf<Int?>(null) }
@@ -754,7 +1076,10 @@ private fun ScenarioEditorDialog(
                                 type = triggerType,
                                 countdownSeconds = (countdownText.toIntOrNull() ?: 10).coerceIn(1, 86_400),
                                 hour = (hourText.toIntOrNull() ?: 12).coerceIn(0, 23),
-                                minute = (minuteText.toIntOrNull() ?: 0).coerceIn(0, 59)
+                                minute = (minuteText.toIntOrNull() ?: 0).coerceIn(0, 59),
+                                packageFilter = packageFilter.trim(),
+                                keywordFilter = keywordFilter.trim(),
+                                cooldownSeconds = (cooldownText.toIntOrNull() ?: 30).coerceIn(1, 86_400)
                             )
                             onSave(
                                 initial.copy(
@@ -819,79 +1144,127 @@ private fun ScenarioEditorDialog(
                         }
                     }
 
-                    // Trigger configuration (Stage 2: Manual, Countdown, Exact Time)
+                    // Trigger configuration (all 7 triggers)
                     item {
                         NeonCard(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = tr(isRu, "Trigger", "Триггер запуска"),
+                                text = tr(isRu, "Trigger (If)", "Триггер запуска (Если)"),
                                 color = CueColors.TextPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(Modifier.height(8.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                item {
+                                items(TriggerType.entries) { candidate ->
                                     FilterChip(
-                                        selected = triggerType == TriggerType.MANUAL,
-                                        onClick = { triggerType = TriggerType.MANUAL },
-                                        label = { Text(tr(isRu, "Manual", "Вручную")) },
-                                        colors = cueChipColors()
-                                    )
-                                }
-                                item {
-                                    FilterChip(
-                                        selected = triggerType == TriggerType.COUNTDOWN_SECONDS,
-                                        onClick = { triggerType = TriggerType.COUNTDOWN_SECONDS },
-                                        label = { Text(tr(isRu, "Countdown", "Таймер (сек)")) },
-                                        colors = cueChipColors()
-                                    )
-                                }
-                                item {
-                                    FilterChip(
-                                        selected = triggerType == TriggerType.EXACT_TIME,
-                                        onClick = { triggerType = TriggerType.EXACT_TIME },
-                                        label = { Text(tr(isRu, "Exact Time", "Точное время")) },
+                                        selected = triggerType == candidate,
+                                        onClick = { triggerType = candidate },
+                                        label = { Text(triggerTypeName(candidate, isRu), fontSize = 12.sp) },
                                         colors = cueChipColors()
                                     )
                                 }
                             }
 
-                            if (triggerType == TriggerType.COUNTDOWN_SECONDS) {
-                                Spacer(Modifier.height(10.dp))
-                                OutlinedTextField(
-                                    value = countdownText,
-                                    onValueChange = { countdownText = it.filter(Char::isDigit).take(5) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true,
-                                    label = { Text(tr(isRu, "Seconds until fire", "Через сколько секунд")) },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = cueTextFieldColors()
-                                )
-                            } else if (triggerType == TriggerType.EXACT_TIME) {
-                                Spacer(Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            when (triggerType) {
+                                TriggerType.COUNTDOWN_SECONDS -> {
+                                    Spacer(Modifier.height(10.dp))
                                     OutlinedTextField(
-                                        value = hourText,
-                                        onValueChange = { hourText = it.filter(Char::isDigit).take(2) },
-                                        modifier = Modifier.weight(1f),
+                                        value = countdownText,
+                                        onValueChange = { countdownText = it.filter(Char::isDigit).take(5) },
+                                        modifier = Modifier.fillMaxWidth(),
                                         singleLine = true,
-                                        label = { Text(tr(isRu, "Hour (0–23)", "Часы (0–23)")) },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = cueTextFieldColors()
-                                    )
-                                    OutlinedTextField(
-                                        value = minuteText,
-                                        onValueChange = { minuteText = it.filter(Char::isDigit).take(2) },
-                                        modifier = Modifier.weight(1f),
-                                        singleLine = true,
-                                        label = { Text(tr(isRu, "Minute (0–59)", "Минуты (0–59)")) },
+                                        label = { Text(tr(isRu, "Seconds until fire", "Через сколько секунд")) },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                         shape = RoundedCornerShape(12.dp),
                                         colors = cueTextFieldColors()
                                     )
                                 }
+
+                                TriggerType.EXACT_TIME -> {
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        OutlinedTextField(
+                                            value = hourText,
+                                            onValueChange = { hourText = it.filter(Char::isDigit).take(2) },
+                                            modifier = Modifier.weight(1f),
+                                            singleLine = true,
+                                            label = { Text(tr(isRu, "Hour (0–23)", "Часы (0–23)")) },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = cueTextFieldColors()
+                                        )
+                                        OutlinedTextField(
+                                            value = minuteText,
+                                            onValueChange = { minuteText = it.filter(Char::isDigit).take(2) },
+                                            modifier = Modifier.weight(1f),
+                                            singleLine = true,
+                                            label = { Text(tr(isRu, "Minute (0–59)", "Минуты (0–59)")) },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = cueTextFieldColors()
+                                        )
+                                    }
+                                }
+
+                                TriggerType.NOTIFICATION -> {
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedTextField(
+                                        value = packageFilter,
+                                        onValueChange = { packageFilter = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        label = { Text(tr(isRu, "App package filter (optional, e.g. telegram)", "Фильтр пакета (опционально, напр. telegram)")) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = cueTextFieldColors()
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedTextField(
+                                        value = keywordFilter,
+                                        onValueChange = { keywordFilter = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        label = { Text(tr(isRu, "Keyword filter (optional)", "Ключевое слово в тексте (опционально)")) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = cueTextFieldColors()
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedTextField(
+                                        value = cooldownText,
+                                        onValueChange = { cooldownText = it.filter(Char::isDigit).take(5) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        label = { Text(tr(isRu, "Cooldown (sec)", "Пауза между срабатываниями (сек)")) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = cueTextFieldColors()
+                                    )
+                                }
+
+                                TriggerType.SCREEN_UNLOCK, TriggerType.CHARGING, TriggerType.SHAKE -> {
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedTextField(
+                                        value = cooldownText,
+                                        onValueChange = { cooldownText = it.filter(Char::isDigit).take(5) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        label = { Text(tr(isRu, "Cooldown (sec)", "Пауза между срабатываниями (сек)")) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = cueTextFieldColors()
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = tr(
+                                            isRu,
+                                            "Enable Trigger Monitor on the Scenarios screen when you want this trigger active.",
+                                            "Включите «Монитор триггеров» на экране Сценариев, когда хотите, чтобы этот триггер слушал события."
+                                        ),
+                                        color = CueColors.TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+
+                                TriggerType.MANUAL -> Unit
                             }
                         }
                     }
@@ -1542,6 +1915,16 @@ private fun cueTextFieldColors() = OutlinedTextFieldDefaults.colors(
     cursorColor = CueColors.NeonCyan
 )
 
+private fun triggerTypeName(type: TriggerType, isRu: Boolean): String = when (type) {
+    TriggerType.MANUAL -> tr(isRu, "Manual", "Вручную")
+    TriggerType.COUNTDOWN_SECONDS -> tr(isRu, "Countdown", "Таймер (сек)")
+    TriggerType.EXACT_TIME -> tr(isRu, "Exact Time", "Точное время")
+    TriggerType.NOTIFICATION -> tr(isRu, "Notification", "Уведомление")
+    TriggerType.SCREEN_UNLOCK -> tr(isRu, "Unlock", "Разблокировка")
+    TriggerType.CHARGING -> tr(isRu, "Charging", "Зарядка")
+    TriggerType.SHAKE -> tr(isRu, "Shake", "Встряхивание")
+}
+
 private fun triggerLabel(trigger: ScenarioTrigger, isRu: Boolean): String = when (trigger.type) {
     TriggerType.MANUAL -> tr(isRu, "Manual", "Вручную")
     TriggerType.COUNTDOWN_SECONDS -> tr(isRu, "Timer ${trigger.countdownSeconds}s", "Таймер ${trigger.countdownSeconds}с")
@@ -1550,6 +1933,23 @@ private fun triggerLabel(trigger: ScenarioTrigger, isRu: Boolean): String = when
     TriggerType.SCREEN_UNLOCK -> tr(isRu, "Unlock", "Разблокировка")
     TriggerType.CHARGING -> tr(isRu, "Charging", "Зарядка")
     TriggerType.SHAKE -> tr(isRu, "Shake", "Встряхивание")
+}
+
+private fun triggerDetailsText(trigger: ScenarioTrigger, isRu: Boolean): String {
+    val parts = mutableListOf<String>()
+    if (trigger.type == TriggerType.NOTIFICATION) {
+        if (trigger.packageFilter.isNotBlank()) {
+            parts.add("${tr(isRu, "pkg", "пакет")}: ${trigger.packageFilter}")
+        }
+        if (trigger.keywordFilter.isNotBlank()) {
+            parts.add("${tr(isRu, "word", "слово")}: \"${trigger.keywordFilter}\"")
+        }
+        if (parts.isEmpty()) {
+            parts.add(tr(isRu, "Any app notification", "Любое уведомление"))
+        }
+    }
+    parts.add("cooldown: ${trigger.cooldownSeconds}s")
+    return parts.joinToString(" • ")
 }
 
 private fun actionTitle(type: ActionType, isRu: Boolean): String = when (type) {
@@ -1577,7 +1977,7 @@ private fun shortActionBadge(action: CueAction, isRu: Boolean): String = when (a
 private fun describeAction(action: CueAction, isRu: Boolean): String {
     val pre = if (action.delayBeforeMs > 0L) "+${action.delayBeforeMs / 1000}s • " else ""
     val detail = when (action.type) {
-        ActionType.VOLUME -> "${action.stream.name} → ${action.levelPercent}% (restore=${action.autoRestoreVolume})"
+        ActionType.VOLUME -> "${action.stream.name} -> ${action.levelPercent}% (restore=${action.autoRestoreVolume})"
         ActionType.SOUND -> "${action.mediaFileName ?: action.builtInSound?.name} • ${action.durationMs / 1000}s (${action.stream.name})"
         ActionType.TTS -> "\"${action.text.take(36)}\" (${action.stream.name})"
         ActionType.OVERLAY -> "${action.overlayMode.name} • ${action.durationMs / 1000}s"
