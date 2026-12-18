@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import org.cuesync.app.R
 import org.cuesync.app.core.AppLogger
 import org.cuesync.app.core.PermissionHelper
+import org.cuesync.app.triggers.TriggerMonitorService
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -159,10 +160,17 @@ object ActionExecutor {
         matching.forEach { stopRun(context, it.info.runId) }
     }
 
-    /** Emergency Kill-Switch: stops ALL running actions, restores volume, optionally cancels all armed timers. */
-    fun stopAll(context: Context, cancelAlarms: Boolean = true) {
+    /** Emergency Kill-Switch: stops ALL running actions, restores volume, cancels timers and trigger monitor. */
+    fun stopAll(
+        context: Context,
+        cancelAlarms: Boolean = true,
+        stopTriggerMonitor: Boolean = true
+    ) {
         val appCtx = context.applicationContext
-        AppLogger.w("KillSwitch", "EMERGENCY STOP ALL triggered (cancelAlarms=$cancelAlarms)")
+        AppLogger.w(
+            "KillSwitch",
+            "EMERGENCY STOP ALL triggered (cancelAlarms=$cancelAlarms, stopTriggers=$stopTriggerMonitor)"
+        )
 
         val entries = activeMap.values.toList()
         activeMap.clear()
@@ -174,6 +182,9 @@ object ActionExecutor {
 
         if (cancelAlarms) {
             ScenarioAlarmScheduler.cancelAll(appCtx)
+        }
+        if (stopTriggerMonitor) {
+            TriggerMonitorService.stop(appCtx)
         }
 
         releaseWakeLock()
