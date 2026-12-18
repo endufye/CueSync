@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.decodeFromJsonElement
 import org.cuesync.app.core.AppLogger
 import java.io.File
 import java.util.UUID
@@ -19,12 +21,14 @@ sealed class MediaImportResult {
 }
 
 object ScenarioRepository {
-    const val MAX_MEDIA_BYTES = 1_572_864L // 1.5 MB hard limit
+    const val MAX_MEDIA_BYTES = 1_572_864L // 1.5 MB per file
+    const val MAX_TOTAL_MEDIA_BYTES = 150L * 1024L * 1024L // 150 MB total cap
 
     val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
         encodeDefaults = true
+        coerceInputValues = true
     }
 
     private val lock = Any()
@@ -44,18 +48,61 @@ object ScenarioRepository {
 
             val file = scenariosFile!!
             if (file.exists()) {
-                val loaded = runCatching {
-                    json.decodeFromString<List<CueScenario>>(file.readText())
-                }.onFailure { err ->
-                    AppLogger.e("Repo", "Failed to parse scenarios.json, keeping empty list", err)
-                }.getOrDefault(emptyList())
-                _scenarios.value = loaded
+                _scenarios.value = loadScenariosSafelyLocked(file)
             } else {
                 val starter = createStarterScenarios()
                 _scenarios.value = starter
                 saveLocked(starter)
-                AppLogger.i("Repo", "Created ${starter.size} starter scenarios.")
+                AppLogger.i("Repo", "Created ${starter.size} starter demo scenario(s).")
             }
+        }
+    }
+
+    private fun loadScenariosSafelyLocked(file: File): List<CueScenario> {
+        val rawText = runCatching { file.readText() }.getOrElse { err ->
+            AppLogger.e("Repo", "Failed to read scenarios.json", err)
+            return emptyList()
+        }
+
+        val root = runCatching { json.parseToJsonElement(rawText) }.getOrElse { err ->
+            backupCorruptFileLocked(file, "invalid JSON: ${err.message}")
+            return emptyList()
+        }
+
+        val arr = root as? JsonArray ?: run {
+            backupCorruptFileLocked(file, "root is not a JSON array")
+            return emptyList()
+        }
+
+        val loaded = mutableListOf<CueScenario>()
+        var skipped = 0
+        for (element in arr) {
+            val parsed = runCatching {
+                json.decodeFromJsonElement<CueScenario>(element)
+            }.onFailure { err ->
+                AppLogger.w("Repo", "Skipped corrupt scenario entry: ${err.message}")
+            }.getOrNull()
+
+            if (parsed != null) {
+                loaded.add(parsed)
+            } else {
+                skipped++
+            }
+        }
+
+        if (skipped > 0) {
+            backupCorruptFileLocked(file, "$skipped corrupt entry/entries skipped")
+        }
+        return loaded
+    }
+
+    private fun backupCorruptFileLocked(file: File, reason: String) {
+        runCatching {
+            val backup = File(file.parentFile, "scenarios.json.corrupt")
+            file.copyTo(backup, overwrite = true)
+            AppLogger.w("Repo", "Backed up scenarios.json -> scenarios.json.corrupt ($reason)")
+        }.onFailure { err ->
+            AppLogger.e("Repo", "Failed to back up corrupt scenarios.json", err)
         }
     }
 
@@ -78,10 +125,34 @@ object ScenarioRepository {
 
     fun delete(id: String) {
         synchronized(lock) {
+            val removed = _scenarios.value.firstOrNull { it.id == id }
             val updated = _scenarios.value.filterNot { it.id == id }
             _scenarios.value = updated
             saveLocked(updated)
             AppLogger.i("Repo", "Deleted scenario $id")
+
+            // Remove media files that belonged to the deleted scenario and are no longer referenced
+            if (removed != null) {
+                val stillReferenced = updated
+                    .flatMap { it.actions }
+                    .mapNotNull { it.mediaFileName?.takeIf(String::isNotBlank) }
+                    .map { File(it).name }
+                    .toSet()
+
+                val dir = mediaDir ?: return
+                val orphanedNames = removed.actions
+                    .mapNotNull { it.mediaFileName?.takeIf(String::isNotBlank) }
+                    .map { File(it).name }
+                    .distinct()
+                    .filterNot { stillReferenced.contains(it) }
+
+                for (name in orphanedNames) {
+                    val file = File(dir, name)
+                    if (file.exists() && file.delete()) {
+                        AppLogger.i("Repo", "Cleaned up unused media file '$name'.")
+                    }
+                }
+            }
         }
     }
 
@@ -139,11 +210,38 @@ object ScenarioRepository {
                 }
             } ?: return MediaImportResult.Error("Cannot open selected file")
 
+            enforceMediaQuota(dir, protectFile = targetFile)
             AppLogger.i("Repo", "Imported media '$targetName' ($totalBytes bytes)")
             MediaImportResult.Success(targetName, totalBytes)
         } catch (t: Throwable) {
             AppLogger.e("Repo", "Media import failed", t)
             MediaImportResult.Error(t.message ?: "Import error")
+        }
+    }
+
+    /** Enforces the 150 MB disk cap on files/media/ by deleting oldest unreferenced files first. */
+    fun enforceMediaQuota(dir: File, protectFile: File? = null) {
+        if (!dir.exists()) return
+        val files = dir.listFiles()
+            ?.filter { it.isFile && !it.name.endsWith(".part") }
+            ?.sortedBy { it.lastModified() }
+            ?: return
+
+        var totalBytes = files.sumOf { it.length() }
+        if (totalBytes <= MAX_TOTAL_MEDIA_BYTES) return
+
+        var deletedCount = 0
+        for (candidate in files) {
+            if (totalBytes <= MAX_TOTAL_MEDIA_BYTES) break
+            if (protectFile != null && candidate.absolutePath == protectFile.absolutePath) continue
+            val len = candidate.length()
+            if (candidate.delete()) {
+                totalBytes -= len
+                deletedCount++
+            }
+        }
+        if (deletedCount > 0) {
+            AppLogger.i("Repo", "Media quota cleanup removed $deletedCount old file(s).")
         }
     }
 
@@ -172,74 +270,25 @@ object ScenarioRepository {
 
     private fun createStarterScenarios(): List<CueScenario> = listOf(
         CueScenario(
-            id = "demo-cyber-alert",
-            name = "Cyber Alert Demo",
+            id = "demo-silent-pulse",
+            name = "Silent Signal Demo",
             executionMode = ExecutionMode.PARALLEL,
             trigger = ScenarioTrigger(type = TriggerType.COUNTDOWN_SECONDS, countdownSeconds = 5),
             actions = listOf(
                 CueAction(
-                    type = ActionType.VOLUME,
-                    stream = AudioStreamType.ALARM,
-                    levelPercent = 70,
-                    autoRestoreVolume = true
-                ),
-                CueAction(
-                    type = ActionType.SOUND,
-                    builtInSound = BuiltInSoundId.CYBER_ALERT,
-                    stream = AudioStreamType.ALARM,
-                    durationMs = 3500L,
-                    fadeInMs = 600L
-                ),
-                CueAction(
-                    type = ActionType.TORCH,
-                    torchPattern = TorchPattern.STROBE,
-                    strobeHz = 6f,
-                    durationMs = 3500L
-                ),
-                CueAction(
                     type = ActionType.VIBRATE,
                     vibratePreset = VibratePreset.PULSE,
-                    durationMs = 3000L
+                    durationMs = 2000L
                 ),
                 CueAction(
                     type = ActionType.OVERLAY,
                     overlayMode = OverlayMode.TEXT,
                     title = "CUESYNC SIGNAL",
-                    body = "Double tap to dismiss",
+                    body = "Silent demo — double tap to dismiss",
                     bgColorHex = "#070A12",
                     textColorHex = "#00F0FF",
-                    brightnessPercent = 85,
-                    durationMs = 4500L,
-                    closeOnDoubleTap = true
-                )
-            )
-        ),
-        CueScenario(
-            id = "demo-tts-prank",
-            name = "Voice + Fake Update",
-            executionMode = ExecutionMode.SEQUENTIAL,
-            trigger = ScenarioTrigger(type = TriggerType.MANUAL),
-            actions = listOf(
-                CueAction(
-                    type = ActionType.VOLUME,
-                    stream = AudioStreamType.ALARM,
-                    levelPercent = 65,
-                    autoRestoreVolume = true
-                ),
-                CueAction(
-                    type = ActionType.TTS,
-                    text = "System synchronization complete.",
-                    speechRate = 1.0f,
-                    pitch = 0.95f,
-                    stream = AudioStreamType.ALARM
-                ),
-                CueAction(
-                    type = ActionType.OVERLAY,
-                    overlayMode = OverlayMode.PRANK_UPDATE,
-                    title = "System Update",
-                    body = "Installing security patch 87%...",
-                    brightnessPercent = 75,
-                    durationMs = 6000L,
+                    brightnessPercent = 70,
+                    durationMs = 4000L,
                     closeOnDoubleTap = true
                 )
             )
