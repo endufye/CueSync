@@ -118,15 +118,15 @@ object ActionExecutor {
             try {
                 if (mode == ExecutionMode.PARALLEL) {
                     coroutineScope {
-                        actions.forEach { action ->
+                        actions.forEachIndexed { idx, action ->
                             launch {
-                                executeAction(appCtx, info.runId, action, restoreFlag)
+                                executeAction(appCtx, info.runId, idx + 1, actions.size, action, restoreFlag)
                             }
                         }
                     }
                 } else {
-                    for (action in actions) {
-                        executeAction(appCtx, info.runId, action, restoreFlag)
+                    actions.forEachIndexed { idx, action ->
+                        executeAction(appCtx, info.runId, idx + 1, actions.size, action, restoreFlag)
                     }
                 }
                 AppLogger.i("Exec", "Completed run '${info.title}' (${info.runId.take(6)})")
@@ -225,9 +225,16 @@ object ActionExecutor {
     private suspend fun executeAction(
         appCtx: Context,
         runId: String,
+        stepIndex: Int,
+        totalSteps: Int,
         action: CueAction,
         restoreFlag: AtomicBoolean
     ) {
+        AppLogger.i(
+            "Exec",
+            "Step $stepIndex/$totalSteps: ${action.type} (delay=${action.delayBeforeMs}ms, stream=${action.stream}, media=${action.mediaFileName ?: "-"}, dur=${action.durationMs}ms)"
+        )
+
         if (action.delayBeforeMs > 0L) {
             delay(action.delayBeforeMs.coerceAtMost(3_600_000L))
         }
@@ -251,6 +258,9 @@ object ActionExecutor {
 
             ActionType.SOUND -> {
                 val file = ScenarioRepository.resolveMediaFile(appCtx, action.mediaFileName)
+                if (!action.mediaFileName.isNullOrBlank() && file == null) {
+                    AppLogger.w("Audio", "Media file '${action.mediaFileName}' not found on disk, falling back to built-in sound.")
+                }
                 hardware?.runSound(
                     builtInSound = action.builtInSound,
                     mediaFile = file,
