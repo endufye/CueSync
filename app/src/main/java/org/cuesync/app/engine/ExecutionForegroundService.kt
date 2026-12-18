@@ -40,14 +40,17 @@ class ExecutionForegroundService : Service() {
             serviceRunning = true
         } catch (t: Throwable) {
             AppLogger.e("FGS", "startForeground failed", t)
+            serviceRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
 
-        if (intent?.action == ACTION_STOP_SERVICE) {
+        // Prevent stuck notification if a short action already completed before onStartCommand ran
+        if (intent?.action == ACTION_STOP_SERVICE || ActionExecutor.activeRuns.value.isEmpty()) {
             serviceRunning = false
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+            return START_NOT_STICKY
         }
 
         return START_NOT_STICKY
@@ -110,7 +113,6 @@ class ExecutionForegroundService : Service() {
 
         fun stop(context: Context) {
             val appCtx = context.applicationContext
-            if (!serviceRunning) return
             serviceRunning = false
             runCatching {
                 appCtx.stopService(Intent(appCtx, ExecutionForegroundService::class.java))
@@ -131,7 +133,7 @@ class ExecutionForegroundService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            // Kill-Switch broadcast (works reliably even during FGS transitions on Android 14-17)
+            // Kill-Switch broadcast (reliable during FGS transitions on Android 14-17)
             val killIntent = Intent(context, ScenarioAlarmReceiver::class.java).apply {
                 action = ScenarioAlarmScheduler.ACTION_KILL_ALL
             }
@@ -148,7 +150,7 @@ class ExecutionForegroundService : Service() {
                 "CueSync Active (${runs.size})"
             }
             val text = when {
-                runs.isEmpty() -> if (isRu) "Выполнение действий..." else "Executing actions..."
+                runs.isEmpty() -> if (isRu) "Завершение..." else "Finishing..."
                 runs.size == 1 -> runs.first().title
                 else -> runs.joinToString(", ") { it.title }.take(90)
             }
