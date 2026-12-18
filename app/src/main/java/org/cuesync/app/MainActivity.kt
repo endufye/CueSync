@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Settings
@@ -56,6 +57,7 @@ import org.cuesync.app.core.AppPrefs
 import org.cuesync.app.core.PermissionHelper
 import org.cuesync.app.core.PermissionSnapshot
 import org.cuesync.app.engine.ActionExecutor
+import org.cuesync.app.ui.screens.BluetoothRemoteScreen
 import org.cuesync.app.ui.screens.HubScreen
 import org.cuesync.app.ui.screens.LanguageSelectionScreen
 import org.cuesync.app.ui.screens.LocalScenariosScreen
@@ -157,10 +159,11 @@ private fun CueSyncShell(
 
     val tabs = listOf(
         NavTab(stringResource(R.string.nav_hub), Icons.Rounded.Dashboard),
-        NavTab(if (isRu) "Сценарии" else "Scenarios", Icons.Rounded.Bolt),
+        NavTab(if (isRu) "Сценар." else "Local", Icons.Rounded.Bolt),
+        NavTab("BT", Icons.Rounded.Bluetooth),
         NavTab(stringResource(R.string.nav_permissions), Icons.Rounded.Shield),
         NavTab(stringResource(R.string.nav_logs), Icons.Rounded.Terminal),
-        NavTab(stringResource(R.string.nav_settings), Icons.Rounded.Settings)
+        NavTab(if (isRu) "Настр." else "Settings", Icons.Rounded.Settings)
     )
 
     Scaffold(
@@ -216,7 +219,7 @@ private fun CueSyncShell(
                         selected = selectedTab == index,
                         onClick = {
                             selectedTab = index
-                            if (index == 0 || index == 2) {
+                            if (index == 0 || index == 3) {
                                 onRefreshPermissions()
                             }
                         },
@@ -226,8 +229,9 @@ private fun CueSyncShell(
                         label = {
                             Text(
                                 text = tab.label,
-                                fontSize = 10.sp,
+                                fontSize = 9.5.sp,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
@@ -254,21 +258,23 @@ private fun CueSyncShell(
                     permissions = permissions,
                     onOpenPermissions = {
                         onRefreshPermissions()
-                        selectedTab = 2
+                        selectedTab = 3
                     },
-                    onOpenSettings = { selectedTab = 4 }
+                    onOpenSettings = { selectedTab = 5 }
                 )
 
                 1 -> LocalScenariosScreen(languageCode = config.languageCode)
 
-                2 -> PermissionWizardScreen(
+                2 -> BluetoothRemoteScreen(languageCode = config.languageCode)
+
+                3 -> PermissionWizardScreen(
                     permissions = permissions,
                     onRefresh = onRefreshPermissions
                 )
 
-                3 -> LogsScreen()
+                4 -> LogsScreen()
 
-                4 -> SettingsScreen(
+                5 -> SettingsScreen(
                     config = config,
                     onSelectLanguage = onSelectLanguage,
                     onSaveRelayUrl = onSaveRelayUrl
