@@ -14,11 +14,20 @@ enum class TriggerType {
     MANUAL,
     COUNTDOWN_SECONDS,
     EXACT_TIME,
-    // Reserved for Stage 3 triggers
     NOTIFICATION,
     SCREEN_UNLOCK,
     CHARGING,
     SHAKE
+}
+
+@Serializable
+enum class PostScenarioAction {
+    NONE,
+    GO_HOME,
+    FAKE_SHUTDOWN,
+    FAKE_REBOOT,
+    ROOT_SHUTDOWN,
+    ROOT_REBOOT
 }
 
 @Serializable
@@ -27,7 +36,6 @@ data class ScenarioTrigger(
     val countdownSeconds: Int = 10,
     val hour: Int = 12,
     val minute: Int = 0,
-    // Stage 3 fields
     val packageFilter: String = "",
     val keywordFilter: String = "",
     val cooldownSeconds: Int = 30
@@ -116,7 +124,7 @@ data class CueAction(
     val body: String = "",
     val bgColorHex: String = "#070A12",
     val textColorHex: String = "#00F0FF",
-    val brightnessPercent: Int = -1, // -1 = do not change, 0..100 = temporary brightness
+    val brightnessPercent: Int = -1,
     val closeOnDoubleTap: Boolean = true,
     val playNotificationSound: Boolean = true,
 
@@ -137,5 +145,7 @@ data class CueScenario(
     val executionMode: ExecutionMode = ExecutionMode.SEQUENTIAL,
     val trigger: ScenarioTrigger = ScenarioTrigger(),
     val actions: List<CueAction> = emptyList(),
+    val postAction: PostScenarioAction = PostScenarioAction.NONE,
+    val postActionDurationMs: Long = 10_000L,
     val armedAtEpochMs: Long? = null
 )
