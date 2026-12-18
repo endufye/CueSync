@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">CueSync</string>
+    <string name="app_tagline">Open-source scenarios, Bluetooth remote &amp; synced actions</string>
+
+    <!-- Common actions -->
+    <string name="action_continue">Continue</string>
+    <string name="action_save">Save</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_open_settings">Open Settings</string>
+    <string name="action_grant">Grant</string>
+    <string name="action_granted">Granted</string>
+    <string name="action_optional">Optional</string>
+    <string name="action_required">Required</string>
+    <string name="action_missing">Missing</string>
+    <string name="action_unsupported">Not needed</string>
+
+    <!-- First-run language selection -->
+    <string name="lang_pick_title">Choose your language</string>
+    <string name="lang_pick_subtitle">Your choice is saved locally and can be changed anytime in Settings.</string>
+    <string name="lang_en">English</string>
+    <string name="lang_ru">Русский</string>
+    <string name="lang_saved_note">No internet required. Zero trackers.</string>
+
+    <!-- Bottom navigation -->
+    <string name="nav_hub">Hub</string>
+    <string name="nav_permissions">Permissions</string>
+    <string name="nav_logs">Logs</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Hub screen -->
+    <string name="hub_status_idle">Idle • 0 background services</string>
+    <string name="hub_status_stage">Stage 1 foundation</string>
+    <string name="hub_badge_no_root">NO ROOT</string>
+    <string name="hub_badge_no_gms">NO GMS</string>
+    <string name="hub_permissions_progress">Required permissions: %1$d / %2$d</string>
+    <string name="hub_open_wizard">Open Permission Wizard</string>
+    <string name="hub_stage_badge">Stage %1$d</string>
+
+    <string name="hub_mode_local_title">Local Scenario Builder</string>
+    <string name="hub_mode_local_desc">If → Then chains, exact alarms, sound, TTS, torch, vibration and screen overlay.</string>
+    <string name="hub_mode_bt_title">Bluetooth Remote (RFCOMM)</string>
+    <string name="hub_mode_bt_desc">Direct 2-phone control and armed delayed triggers without internet.</string>
+    <string name="hub_mode_room_title">Internet Rooms (Sync)</string>
+    <string name="hub_mode_room_desc">Group actions via Go relay with explicit consent and clock offset sync.</string>
+
+    <string name="hub_card_device_title">Runtime Snapshot</string>
+    <string name="hub_device_format">%1$s %2$s • Android %3$s (API %4$d)</string>
+    <string name="hub_relay_label">Relay URL</string>
+    <string name="hub_relay_tls_ok">TLS (wss://)</string>
+    <string name="hub_relay_tls_plain">Plain (ws://)</string>
+    <string name="hub_relay_unset">Not configured</string>
+    <string name="hub_coming_soon_note">This module unlocks in a later build stage. Use Permissions and Logs now to verify your device.</string>
+
+    <!-- Permission wizard -->
+    <string name="perm_title">Permission Wizard</string>
+    <string name="perm_subtitle">Grant only what you need. Everything runs locally by explicit consent.</string>
+    <string name="perm_summary_ready">%1$d of %2$d required granted</string>
+
+    <string name="perm_notifications_title">Post Notifications (Android 13+)</string>
+    <string name="perm_notifications_desc">Needed for the persistent Kill-Switch button and fake notification actions.</string>
+
+    <string name="perm_exact_alarm_title">Exact Alarms (Android 12+)</string>
+    <string name="perm_exact_alarm_desc">Allows local timers, Armed BT and synchronized room actions to fire on time from Doze.</string>
+
+    <string name="perm_overlay_title">Display Over Other Apps</string>
+    <string name="perm_overlay_desc">Required for full-screen images, GIFs, text overlays and temporary brightness boost.</string>
+
+    <string name="perm_notif_listener_title">Notification Access</string>
+    <string name="perm_notif_listener_desc">Optional trigger: start a local scenario when a matching notification arrives.</string>
+
+    <string name="perm_dnd_title">Do Not Disturb Policy</string>
+    <string name="perm_dnd_desc">Optional: lets volume actions adjust Ring and Notification channels while DND is active.</string>
+
+    <string name="perm_bt_title">Bluetooth Classic Access</string>
+    <string name="perm_bt_desc_12">Required for the 2-phone RFCOMM remote (marked neverForLocation on Android 12+).</string>
+    <string name="perm_bt_desc_legacy">Android 8–11 requires location permission to scan Bluetooth devices.</string>
+
+    <string name="perm_battery_title">Ignore Battery Optimization</string>
+    <string name="perm_battery_desc">Helps OEM systems deliver exact alarms and keep active BT/relay sessions alive.</string>
+
+    <string name="perm_restricted_title">Restricted Settings (Android 13+)</string>
+    <string name="perm_restricted_desc">If Notification Access is greyed out after installing the APK from GitHub: open App Info → 3-dot menu (top right) → Allow restricted settings.</string>
+    <string name="perm_open_app_info">Open App Info</string>
+
+    <string name="perm_oem_title">Device Tips: %1$s</string>
+    <string name="perm_oem_xiaomi">HyperOS / MIUI: enable Autostart, allow "Display pop-up windows while running in the background", and set Battery saver to "No restrictions".</string>
+    <string name="perm_oem_samsung">One UI: add CueSync to "Never sleeping apps" under Battery → Background usage limits, and disable "Remove permissions if app isn\'t used".</string>
+    <string name="perm_oem_honor_huawei">MagicOS / EMUI: open App launch, switch CueSync from Automatic to Manual and enable Auto-launch, Secondary launch and Run in background.</string>
+    <string name="perm_oem_generic">AOSP / Other: keep Battery optimization unrestricted for active sessions and allow exact alarms. If background overlays fail, verify App Info permissions.</string>
+    <string name="perm_action_failed">Could not open that system screen automatically. Please open Android Settings manually.</string>
+
+    <!-- Logs screen -->
+    <string name="logs_title">Logs &amp; Crash Viewer</string>
+    <string name="logs_subtitle">Stored locally on device. Copy in one tap without USB debugging.</string>
+    <string name="logs_empty">No log entries yet.</string>
+    <string name="logs_tab_all">All Logs</string>
+    <string name="logs_tab_crashes">Crashes</string>
+    <string name="logs_test_log">Add Test Log</string>
+    <string name="logs_crash_banner">Last recorded crash: %1$s</string>
+    <string name="logs_copied_toast">Logs copied to clipboard</string>
+    <string name="logs_cleared_toast">Logs cleared</string>
+    <string name="logs_test_entry">Self-check log entry written from UI.</string>
+
+    <!-- Settings screen -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_subtitle">Preferences are stored locally and persist across restarts.</string>
+    <string name="settings_language_section">Language</string>
+    <string name="settings_language_desc">Applies immediately without resetting saved preferences.</string>
+
+    <string name="settings_relay_section">Relay Server URL</string>
+    <string name="settings_relay_desc">Custom WebSocket endpoint for Stage 6 Internet Rooms (e.g. wss://app.ficha.website:8443).</string>
+    <string name="settings_relay_hint">wss://app.ficha.website:8443</string>
+    <string name="settings_relay_save">Save URL</string>
+    <string name="settings_relay_saved">Relay URL saved</string>
+    <string name="settings_relay_invalid">URL must start with wss:// or ws://</string>
+    <string name="settings_relay_reset">Clear URL</string>
+    <string name="settings_relay_warning_plain">Unencrypted ws:// URL — recommended only for temporary IP testing.</string>
+    <string name="settings_relay_ok_tls">Encrypted wss:// URL configured.</string>
+    <string name="settings_relay_empty_note">Optional for Stages 1–4. Configure once your Go relay is online.</string>
+
+    <string name="settings_about_section">About</string>
+    <string name="settings_version_label">Version: %1$s (code %2$d)</string>
+    <string name="settings_package_label">Package: %1$s</string>
+    <string name="settings_privacy_note">Open-source • Zero analytics • Zero trackers • Zero hidden network calls.</string>
+</resources>
