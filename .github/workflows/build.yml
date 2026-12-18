@@ -8,6 +8,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-android:
     name: Build Android Release APK
@@ -31,13 +34,23 @@ jobs:
       - name: Decode Release Keystore (if configured)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
+          HAS_ALL_SECRETS=false
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > app/release.jks
             echo "Release keystore decoded."
+            HAS_ALL_SECRETS=true
           else
-            echo "WARNING: KEYSTORE_BASE64 secret is not set. Falling back to debug signing key."
+            if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+              echo "ERROR: Release signing secrets are required for tagged builds ($GITHUB_REF)."
+              exit 1
+            fi
+            echo "WARNING: Release signing secrets incomplete. Falling back to debug signing key."
           fi
+          echo "RELEASE_SIGNED=$HAS_ALL_SECRETS" >> "$GITHUB_ENV"
 
       - name: Assemble Release APK
         env:
@@ -49,14 +62,18 @@ jobs:
       - name: Prepare APK Artifact
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/*.apk dist/CueSync-release.apk
+          if [ "$RELEASE_SIGNED" = "true" ]; then
+            cp app/build/outputs/apk/release/*.apk dist/CueSync-release.apk
+          else
+            cp app/build/outputs/apk/release/*.apk dist/CueSync-debug-signed.apk
+          fi
           ls -lh dist/
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: cuesync-android-apk
-          path: dist/CueSync-release.apk
+          path: dist/*.apk
           retention-days: 14
 
   build-relay:
