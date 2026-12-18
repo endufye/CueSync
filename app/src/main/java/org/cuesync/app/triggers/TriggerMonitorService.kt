@@ -31,7 +31,9 @@ import org.cuesync.app.engine.ScenarioAlarmReceiver
 import org.cuesync.app.engine.ScenarioAlarmScheduler
 import org.cuesync.app.engine.ScenarioRepository
 import org.cuesync.app.engine.TriggerType
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 class TriggerMonitorService : Service(), SensorEventListener {
@@ -77,7 +79,8 @@ class TriggerMonitorService : Service(), SensorEventListener {
             return START_NOT_STICKY
         }
 
-        if (intent?.action == ACTION_STOP_MONITOR) {
+        // Prevent stuck FGS if stop() was called before onStartCommand executed
+        if (intent?.action == ACTION_STOP_MONITOR || stopRequested.get()) {
             cleanupMonitors()
             _isRunning.value = false
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -107,7 +110,7 @@ class TriggerMonitorService : Service(), SensorEventListener {
                 this,
                 eventReceiver,
                 filter,
-                ContextCompat.RECEIVER_EXPORTED
+                ContextCompat.RECEIVER_NOT_EXPORTED
             )
             receiverRegistered = true
             AppLogger.i("TriggerMon", "Broadcast listener registered (unlock/charging).")
@@ -170,7 +173,7 @@ class TriggerMonitorService : Service(), SensorEventListener {
 
         if (shakeCount >= 2) {
             shakeCount = 0
-            AppLogger.i("TriggerMon", "Event detected: DOUBLE SHAKE (g=${"%.2f".format(gForce)})")
+            AppLogger.i("TriggerMon", "Event detected: DOUBLE SHAKE (g=${"%.2f".format(Locale.US, gForce)})")
             fireMatchingScenarios(TriggerType.SHAKE)
         }
     }
@@ -227,6 +230,7 @@ class TriggerMonitorService : Service(), SensorEventListener {
         const val ACTION_START_OR_REFRESH = "org.cuesync.app.TRIGGER_MON_START"
         const val ACTION_STOP_MONITOR = "org.cuesync.app.TRIGGER_MON_STOP"
 
+        private val stopRequested = AtomicBoolean(false)
         private val lastFiredByScenario = ConcurrentHashMap<String, Long>()
 
         private val _isRunning = MutableStateFlow(false)
@@ -234,6 +238,7 @@ class TriggerMonitorService : Service(), SensorEventListener {
 
         fun startOrRefresh(context: Context) {
             val appCtx = context.applicationContext
+            stopRequested.set(false)
             val intent = Intent(appCtx, TriggerMonitorService::class.java).apply {
                 action = ACTION_START_OR_REFRESH
             }
@@ -246,7 +251,7 @@ class TriggerMonitorService : Service(), SensorEventListener {
 
         fun stop(context: Context) {
             val appCtx = context.applicationContext
-            if (!_isRunning.value) return
+            stopRequested.set(true)
             _isRunning.value = false
             runCatching {
                 appCtx.stopService(Intent(appCtx, TriggerMonitorService::class.java))
