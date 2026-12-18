@@ -40,7 +40,6 @@ class TriggerMonitorService : Service(), SensorEventListener {
     private var sensorRegistered = false
     private var sensorManager: SensorManager? = null
 
-    // Double-shake detector state to prevent pocket false positives
     private var lastPeakTimeMs = 0L
     private var shakeCount = 0
 
@@ -111,6 +110,7 @@ class TriggerMonitorService : Service(), SensorEventListener {
                 ContextCompat.RECEIVER_EXPORTED
             )
             receiverRegistered = true
+            AppLogger.i("TriggerMon", "Broadcast listener registered (unlock/charging).")
         }
 
         val hasShakeTrigger = ScenarioRepository.scenarios.value.any {
@@ -183,10 +183,19 @@ class TriggerMonitorService : Service(), SensorEventListener {
             sc.enabled && sc.trigger.type == type && sc.actions.isNotEmpty()
         }
 
+        if (matches.isEmpty()) {
+            AppLogger.w("TriggerMon", "Event $type ignored: 0 enabled scenarios with trigger=$type.")
+            return
+        }
+
         for (scenario in matches) {
             val cooldownMs = scenario.trigger.cooldownSeconds.coerceIn(1, 86_400) * 1000L
             val last = lastFiredByScenario[scenario.id] ?: 0L
-            if (now - last < cooldownMs) continue
+            if (now - last < cooldownMs) {
+                val leftSec = ((cooldownMs - (now - last)) / 1000L).coerceAtLeast(1L)
+                AppLogger.i("TriggerMon", "Skipped '${scenario.name}' on $type (cooldown ${leftSec}s left)")
+                continue
+            }
 
             lastFiredByScenario[scenario.id] = now
             AppLogger.i("TriggerMon", "Firing '${scenario.name}' on $type")
