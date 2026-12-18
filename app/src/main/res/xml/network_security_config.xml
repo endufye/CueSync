@@ -1,10 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Allows optional plain IP relay testing (ws://) alongside TLS (wss://).
-         System trust anchors only; no custom/mitm certificates. -->
-    <base-config cleartextTrafficPermitted="true">
+    <!-- Production: encrypted TLS (wss:// / https://) only -->
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+
+    <!-- Local loopback only for development tests -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
 </network-security-config>
