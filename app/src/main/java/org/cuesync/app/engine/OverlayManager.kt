@@ -4,9 +4,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -56,11 +58,22 @@ class OverlayManager(context: Context) {
             return
         }
 
+        // Decode & downsample image/GIF off the main thread to avoid ANR and OOM
+        val preloadedDrawable = if (
+            action.overlayMode == OverlayMode.IMAGE &&
+            mediaFile != null &&
+            mediaFile.exists()
+        ) {
+            decodeDrawableSafely(mediaFile)
+        } else {
+            null
+        }
+
         wakeScreenBriefly()
 
         val dismissSignal = CompletableDeferred<Unit>()
         val shown = withContext(Dispatchers.Main) {
-            attachOverlayView(ownerRunId, action, mediaFile, dismissSignal)
+            attachOverlayView(ownerRunId, action, preloadedDrawable, dismissSignal)
         }
         if (!shown) return
 
@@ -99,10 +112,44 @@ class OverlayManager(context: Context) {
         }
     }
 
+    private suspend fun decodeDrawableSafely(file: File): Drawable? = withContext(Dispatchers.IO) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(file)
+                ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+                    val w = info.size.width
+                    val h = info.size.height
+                    val longest = maxOf(w, h)
+                    if (longest > MAX_IMAGE_DIM_PX) {
+                        val scale = MAX_IMAGE_DIM_PX.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).toInt().coerceAtLeast(1),
+                            (h * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                var sampleSize = 1
+                val longest = maxOf(bounds.outWidth, bounds.outHeight)
+                while (longest / sampleSize > MAX_IMAGE_DIM_PX) {
+                    sampleSize *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@withContext null
+                BitmapDrawable(appContext.resources, bmp)
+            }
+        } catch (t: Throwable) {
+            AppLogger.e("Overlay", "Failed to decode image/GIF '${file.name}'", t)
+            null
+        }
+    }
+
     private fun attachOverlayView(
         ownerRunId: String,
         action: CueAction,
-        mediaFile: File?,
+        preloadedDrawable: Drawable?,
         dismissSignal: CompletableDeferred<Unit>
     ): Boolean {
         synchronized(lock) {
@@ -127,7 +174,6 @@ class OverlayManager(context: Context) {
                 isFocusable = true
             }
 
-            // Double-tap handler
             var lastTapMs = 0L
             root.setOnClickListener {
                 if (!action.closeOnDoubleTap) return@setOnClickListener
@@ -140,9 +186,8 @@ class OverlayManager(context: Context) {
                 }
             }
 
-            // Content body
             val contentView: View = when (action.overlayMode) {
-                OverlayMode.IMAGE -> buildImageContent(action, mediaFile, fgColor, dp(24))
+                OverlayMode.IMAGE -> buildImageContent(action, preloadedDrawable, fgColor, dp(24))
                 OverlayMode.PRANK_UPDATE -> buildPrankUpdateContent(action, isRu, dp(24))
                 OverlayMode.PRANK_LOW_BATTERY -> buildPrankBatteryContent(action, isRu, dp(24))
                 OverlayMode.TEXT -> buildTextContent(action, fgColor, dp(28))
@@ -156,7 +201,7 @@ class OverlayManager(context: Context) {
                 )
             )
 
-            // Always-accessible subtle close button in top-right corner (safety guarantee)
+            // Always-accessible close button (safety guarantee)
             val closeBtn = TextView(appContext).apply {
                 text = "✕"
                 setTextColor(Color.WHITE)
@@ -179,7 +224,6 @@ class OverlayManager(context: Context) {
             }
             root.addView(closeBtn, closeParams)
 
-            // Subtle hint at the bottom
             if (action.closeOnDoubleTap) {
                 val hint = TextView(appContext).apply {
                     text = if (isRu) "Двойной тап или ✕ чтобы закрыть" else "Double-tap or ✕ to close"
@@ -211,10 +255,10 @@ class OverlayManager(context: Context) {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.CENTER
-                if (action.brightnessPercent in 0..100) {
-                    screenBrightness = (action.brightnessPercent / 100f).coerceAtLeast(0.01f)
+                screenBrightness = if (action.brightnessPercent in 0..100) {
+                    (action.brightnessPercent / 100f).coerceAtLeast(0.01f)
                 } else {
-                    screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     layoutInDisplayCutoutMode =
@@ -245,95 +289,75 @@ class OverlayManager(context: Context) {
             gravity = Gravity.CENTER
             setPadding(padPx, padPx, padPx, padPx)
 
-            val titleView = TextView(appContext).apply {
+            addView(TextView(appContext).apply {
                 text = action.title.ifBlank { "CUESYNC" }
                 setTextColor(fgColor)
                 textSize = 34f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-            }
-            addView(titleView)
+            })
 
             if (action.body.isNotBlank()) {
-                val bodyView = TextView(appContext).apply {
+                addView(TextView(appContext).apply {
                     text = action.body
                     setTextColor(Color.parseColor("#EAF2FF"))
                     textSize = 19f
                     gravity = Gravity.CENTER
                     setPadding(0, padPx / 2, 0, 0)
-                }
-                addView(bodyView)
+                })
             }
         }
     }
 
     private fun buildImageContent(
         action: CueAction,
-        mediaFile: File?,
+        preloadedDrawable: Drawable?,
         fgColor: Int,
         padPx: Int
     ): View {
+        if (preloadedDrawable == null) {
+            return buildTextContent(action, fgColor, padPx)
+        }
+
         val container = FrameLayout(appContext)
-        if (mediaFile != null && mediaFile.exists()) {
-            val imageView = ImageView(appContext).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-
-            val loaded = loadImageOrGif(imageView, mediaFile)
-            if (loaded) {
-                container.addView(
-                    imageView,
-                    FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                    )
-                )
-                if (action.title.isNotBlank()) {
-                    val caption = TextView(appContext).apply {
-                        text = action.title
-                        setTextColor(fgColor)
-                        textSize = 24f
-                        typeface = Typeface.DEFAULT_BOLD
-                        gravity = Gravity.CENTER
-                        setBackgroundColor(Color.argb(145, 7, 10, 18))
-                        setPadding(padPx, padPx / 2, padPx, padPx / 2)
-                    }
-                    val captionParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        gravity = Gravity.BOTTOM
-                        bottomMargin = padPx * 3
-                    }
-                    container.addView(caption, captionParams)
-                }
-                return container
-            }
+        val imageView = ImageView(appContext).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageDrawable(preloadedDrawable)
         }
-        return buildTextContent(action, fgColor, padPx)
-    }
-
-    private fun loadImageOrGif(imageView: ImageView, file: File): Boolean {
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val source = android.graphics.ImageDecoder.createSource(file)
-                val drawable = android.graphics.ImageDecoder.decodeDrawable(source)
-                imageView.setImageDrawable(drawable)
-                if (drawable is AnimatedImageDrawable) {
-                    drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                    drawable.start()
-                    currentAnimatedDrawable = drawable
-                }
-                true
-            } else {
-                val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return false
-                imageView.setImageBitmap(bmp)
-                true
-            }
-        } catch (t: Throwable) {
-            AppLogger.e("Overlay", "Failed to decode image/GIF ${file.name}", t)
-            false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && preloadedDrawable is AnimatedImageDrawable) {
+            preloadedDrawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+            preloadedDrawable.start()
+            currentAnimatedDrawable = preloadedDrawable
         }
+
+        container.addView(
+            imageView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        if (action.title.isNotBlank()) {
+            val caption = TextView(appContext).apply {
+                text = action.title
+                setTextColor(fgColor)
+                textSize = 24f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setBackgroundColor(Color.argb(145, 7, 10, 18))
+                setPadding(padPx, padPx / 2, padPx, padPx / 2)
+            }
+            val captionParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.BOTTOM
+                bottomMargin = padPx * 3
+            }
+            container.addView(caption, captionParams)
+        }
+        return container
     }
 
     private fun buildPrankUpdateContent(action: CueAction, isRu: Boolean, padPx: Int): View {
@@ -440,5 +464,9 @@ class OverlayManager(context: Context) {
 
     private fun parseColorSafe(hex: String, fallback: Int): Int {
         return runCatching { Color.parseColor(hex.trim()) }.getOrDefault(fallback)
+    }
+
+    companion object {
+        private const val MAX_IMAGE_DIM_PX = 1920
     }
 }
