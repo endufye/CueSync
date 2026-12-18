@@ -1,0 +1,29 @@
+# Keystores & secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+app/release.jks
+
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+captures/
+local.properties
+*.apk
+*.aab
+*.ap_
+dist/
+dist-relay/
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Go Relay runtime artifacts
+server/cache/
+server/cuesync-relay*
