@@ -84,6 +84,16 @@
                 android:value="User-triggered scenario execution with persistent Kill-Switch notification." />
         </service>
 
+        <!-- User-toggled trigger monitor FGS for unlock, charging, and shake (0 MB when idle) -->
+        <service
+            android:name=".triggers.TriggerMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled local trigger monitor for screen unlock, charging, and shake events." />
+        </service>
+
         <!-- Exact alarm & notification Kill-Switch receiver -->
         <receiver
             android:name=".engine.ScenarioAlarmReceiver"
@@ -94,7 +104,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- Notification trigger listener (Stage 3) -->
+        <!-- Notification trigger listener -->
         <service
             android:name=".triggers.CueNotificationListenerService"
             android:exported="true"
