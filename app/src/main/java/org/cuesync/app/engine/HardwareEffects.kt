@@ -5,6 +5,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.os.Build
@@ -35,6 +36,8 @@ class HardwareEffects(private val context: Context) {
     private val appContext = context.applicationContext
     private val cameraManager =
         appContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+    private val audioManager =
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     private val activeAudioTracks = CopyOnWriteArrayList<AudioTrack>()
     private val activeMediaPlayers = CopyOnWriteArrayList<MediaPlayer>()
@@ -48,6 +51,19 @@ class HardwareEffects(private val context: Context) {
     private var cachedFlashCameraId: String? = null
     private var flashChecked = false
 
+    private fun streamVolumeInfo(stream: AudioStreamType): String {
+        val am = audioManager ?: return "vol=?"
+        val androidStream = when (stream) {
+            AudioStreamType.MUSIC -> AudioManager.STREAM_MUSIC
+            AudioStreamType.ALARM -> AudioManager.STREAM_ALARM
+            AudioStreamType.RING -> AudioManager.STREAM_RING
+            AudioStreamType.NOTIFICATION -> AudioManager.STREAM_NOTIFICATION
+        }
+        val cur = am.getStreamVolume(androidStream)
+        val max = am.getStreamMaxVolume(androidStream)
+        return "vol=$cur/$max"
+    }
+
     // ===================== TORCH =====================
 
     fun hasFlash(): Boolean = findFlashCameraId() != null
@@ -58,7 +74,6 @@ class HardwareEffects(private val context: Context) {
         val cm = cameraManager ?: return null
         cachedFlashCameraId = runCatching {
             val ids = cm.cameraIdList
-            // Prefer back camera with flash
             ids.firstOrNull { id ->
                 val chars = cm.getCameraCharacteristics(id)
                 chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
@@ -89,6 +104,7 @@ class HardwareEffects(private val context: Context) {
         durationMs: Long
     ) = withContext(Dispatchers.IO) {
         if (pattern == TorchPattern.OFF) {
+            AppLogger.i("Torch", "Torch pattern is OFF — turning flash off.")
             setTorchRaw(false)
             return@withContext
         }
@@ -122,7 +138,6 @@ class HardwareEffects(private val context: Context) {
                 }
 
                 TorchPattern.SOS -> {
-                    // Pairs of (onMs, offMs): ... --- ...
                     val unit = 180L
                     val sequence = listOf(
                         unit to unit, unit to unit, unit to (unit * 3),
@@ -272,15 +287,19 @@ class HardwareEffects(private val context: Context) {
             }
 
             player.start()
-            AppLogger.i("Audio", "Playing custom file '${file.name}' on $stream (${targetDuration}ms)")
+            AppLogger.i(
+                "Audio",
+                "Playing custom file '${file.name}' on $stream (${streamVolumeInfo(stream)}, ${targetDuration}ms)"
+            )
 
             val start = System.currentTimeMillis()
             val effectiveFade = fadeInMs.coerceIn(0L, targetDuration)
 
             while (isActive && System.currentTimeMillis() - start < targetDuration) {
-                if (!loop && !player.isPlaying) break
+                val elapsed = System.currentTimeMillis() - start
+                // 300ms startup grace window for slow audio HALs on Android 15-17
+                if (!loop && elapsed > 300L && !player.isPlaying) break
                 if (effectiveFade > 0L) {
-                    val elapsed = System.currentTimeMillis() - start
                     val vol = (0.05f + 0.95f * (elapsed.toFloat() / effectiveFade.toFloat()))
                         .coerceIn(0.05f, 1.0f)
                     player.setVolume(vol, vol)
@@ -349,7 +368,10 @@ class HardwareEffects(private val context: Context) {
             }
 
             track.play()
-            AppLogger.i("Audio", "Playing built-in $soundId on $stream (${targetDuration}ms)")
+            AppLogger.i(
+                "Audio",
+                "Playing built-in $soundId on $stream (${streamVolumeInfo(stream)}, ${targetDuration}ms)"
+            )
 
             val start = System.currentTimeMillis()
             val effectiveFade = fadeInMs.coerceIn(0L, targetDuration)
@@ -424,9 +446,8 @@ class HardwareEffects(private val context: Context) {
                     sin(2.0 * PI * freq * t) * gate
                 }
             }
-            // Gentle 5ms click-free fade at very start and end
             val edge = min(1.0, min(i / 110.0, (count - 1 - i) / 110.0))
-            out[i] = (sample * edge * Short.MAX_VALUE * 0.9).toInt()
+            out[i] = (sample * edge * Short.MAX_VALUE * 0.75).toInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                 .toShort()
         }
@@ -442,7 +463,10 @@ class HardwareEffects(private val context: Context) {
         stream: AudioStreamType
     ) {
         val clean = text.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) {
+            AppLogger.w("TTS", "Skipped TTS: text is empty. Did you mean Sound (MP3) instead of Voice (TTS)?")
+            return
+        }
 
         val engine = getOrInitTts() ?: run {
             AppLogger.w("TTS", "TextToSpeech engine unavailable on this device.")
@@ -479,7 +503,7 @@ class HardwareEffects(private val context: Context) {
                 AppLogger.w("TTS", "TTS speak() returned $result")
                 done.complete(Unit)
             } else {
-                AppLogger.i("TTS", "Speaking '${clean.take(40)}' on $stream")
+                AppLogger.i("TTS", "Speaking '${clean.take(40)}' on $stream (${streamVolumeInfo(stream)})")
             }
 
             withTimeoutOrNull(30_000L) {
