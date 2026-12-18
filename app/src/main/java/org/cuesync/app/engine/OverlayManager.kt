@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -42,7 +43,7 @@ class OverlayManager(context: Context) {
     private val lock = Any()
     private var currentView: View? = null
     private var currentOwnerRunId: String? = null
-    private var currentAnimatedDrawable: AnimatedImageDrawable? = null
+    private var currentAnimatedDrawable: Drawable? = null
     private var currentDismissSignal: CompletableDeferred<Unit>? = null
 
     suspend fun showOverlay(
@@ -228,7 +229,7 @@ class OverlayManager(context: Context) {
                 currentDismissSignal = dismissSignal
                 AppLogger.i(
                     "Overlay",
-                    "Shown ${action.overlayMode} overlay (brightness=${action.brightnessPercent}\%,${action.durationMs}ms)"
+                    "Shown ${action.overlayMode} overlay (brightness=${action.brightnessPercent} pct, ${action.durationMs}ms)"
                 )
                 true
             } catch (t: Throwable) {
@@ -406,7 +407,10 @@ class OverlayManager(context: Context) {
     }
 
     private fun detachLocked() {
-        runCatching { currentAnimatedDrawable?.stop() }
+        val anim = currentAnimatedDrawable
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && anim is AnimatedImageDrawable) {
+            runCatching { anim.stop() }
+        }
         currentAnimatedDrawable = null
         currentDismissSignal?.complete(Unit)
         currentDismissSignal = null
