@@ -8,6 +8,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -24,7 +25,6 @@ import org.cuesync.app.core.PermissionHelper
 import org.cuesync.app.triggers.TriggerMonitorService
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 data class ActiveRunInfo(
@@ -38,6 +38,8 @@ data class ActiveRunInfo(
 object ActionExecutor {
     private const val FAKE_CHANNEL_SOUND = "cuesync_fake_sound"
     private const val FAKE_CHANNEL_SILENT = "cuesync_fake_silent"
+    private const val WAKELOCK_MAX_MS = 10 * 60 * 1000L
+    private const val LONG_DELAY_WARN_MS = 5 * 60 * 1000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val fakeNotifCounter = AtomicInteger(4000)
@@ -50,8 +52,7 @@ object ActionExecutor {
 
     private data class RunningEntry(
         val info: ActiveRunInfo,
-        val job: Job,
-        val shouldRestoreVolume: AtomicBoolean = AtomicBoolean(false)
+        val job: Job
     )
 
     private val activeMap = ConcurrentHashMap<String, RunningEntry>()
@@ -74,6 +75,18 @@ object ActionExecutor {
     fun getVolumeGuard(context: Context): VolumeGuard {
         ensureComponents(context)
         return volumeGuard!!
+    }
+
+    /** Restores original volume levels left over if the OS killed the app mid-scenario. */
+    fun restorePendingVolumesIfIdle(context: Context) {
+        val appCtx = context.applicationContext
+        ensureComponents(appCtx)
+        synchronized(lock) {
+            if (activeMap.isEmpty() && volumeGuard?.hasSavedVolumes() == true) {
+                AppLogger.w("Volume", "Recovering persisted volumes after process restart.")
+                volumeGuard?.restoreAll()
+            }
+        }
     }
 
     fun runScenario(context: Context, scenario: CueScenario): String {
@@ -126,11 +139,7 @@ object ActionExecutor {
         postAction: PostScenarioAction,
         postActionDurationMs: Long
     ): String {
-        val restoreFlag = AtomicBoolean(false)
-        acquireWakeLock(appCtx)
-        ExecutionForegroundService.startOrUpdate(appCtx)
-
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             AppLogger.i(
                 "Exec",
                 "Started run '${info.title}' (id=${info.runId.take(6)}, mode=$mode, actions=${actions.size}, post=$postAction)"
@@ -140,21 +149,23 @@ object ActionExecutor {
                     coroutineScope {
                         actions.forEachIndexed { idx, action ->
                             launch {
-                                executeAction(appCtx, info.runId, idx + 1, actions.size, action, restoreFlag)
+                                executeAction(appCtx, info.runId, idx + 1, actions.size, action)
                             }
                         }
                     }
                 } else {
                     actions.forEachIndexed { idx, action ->
-                        executeAction(appCtx, info.runId, idx + 1, actions.size, action, restoreFlag)
+                        executeAction(appCtx, info.runId, idx + 1, actions.size, action)
                     }
                 }
 
                 if (postAction != PostScenarioAction.NONE) {
-                    if ((postAction == PostScenarioAction.ROOT_SHUTDOWN || postAction == PostScenarioAction.ROOT_REBOOT) &&
-                        restoreFlag.compareAndSet(true, false)
+                    if (postAction == PostScenarioAction.ROOT_SHUTDOWN ||
+                        postAction == PostScenarioAction.ROOT_REBOOT
                     ) {
-                        volumeGuard?.restoreAll()
+                        if (volumeGuard?.hasSavedVolumes() == true) {
+                            volumeGuard?.restoreAll()
+                        }
                     }
                     overlayManager?.let { om ->
                         PostActionRunner.execute(
@@ -173,32 +184,42 @@ object ActionExecutor {
             } catch (t: Throwable) {
                 AppLogger.e("Exec", "Run '${info.title}' failed", t)
             } finally {
-                onRunFinished(appCtx, info.runId, restoreFlag.get())
+                onRunFinished(appCtx, info.runId)
             }
         }
 
-        activeMap[info.runId] = RunningEntry(info = info, job = job, shouldRestoreVolume = restoreFlag)
-        publishState(appCtx)
+        // Register and publish state BEFORE starting coroutine or FGS to eliminate fast-exit races
+        synchronized(lock) {
+            activeMap[info.runId] = RunningEntry(info = info, job = job)
+            acquireWakeLockLocked(appCtx)
+            publishStateLocked(appCtx)
+        }
+        ExecutionForegroundService.startOrUpdate(appCtx)
+        job.start()
         return info.runId
     }
 
     /** Stops ONLY one specific running execution without interrupting other active runs. */
     fun stopRun(context: Context, runId: String) {
         val appCtx = context.applicationContext
-        val entry = activeMap[runId] ?: return
+        val entry = synchronized(lock) { activeMap[runId] } ?: return
         AppLogger.i("Exec", "Selective stop requested for '${entry.info.title}' (${runId.take(6)})")
         overlayManager?.dismissIfOwner(runId)
         entry.job.cancel()
-        publishState(appCtx)
+        synchronized(lock) {
+            publishStateLocked(appCtx)
+        }
     }
 
     /** Stops all currently running executions of a specific scenario ID. */
     fun stopScenario(context: Context, scenarioId: String) {
-        val matching = activeMap.values.filter { it.info.scenarioId == scenarioId }
+        val matching = synchronized(lock) {
+            activeMap.values.filter { it.info.scenarioId == scenarioId }
+        }
         matching.forEach { stopRun(context, it.info.runId) }
     }
 
-    /** Emergency Kill-Switch: stops ALL running actions, restores volume, cancels timers, triggers and BT session. */
+    /** Emergency Kill-Switch: stops ALL running actions, restores persisted volume, cancels timers, triggers and BT session. */
     fun stopAll(
         context: Context,
         cancelAlarms: Boolean = true,
@@ -206,13 +227,20 @@ object ActionExecutor {
         disconnectBt: Boolean = true
     ) {
         val appCtx = context.applicationContext
+        ensureComponents(appCtx)
         AppLogger.w(
             "KillSwitch",
             "EMERGENCY STOP ALL triggered (cancelAlarms=$cancelAlarms, stopTriggers=$stopTriggerMonitor, disconnectBt=$disconnectBt)"
         )
 
-        val entries = activeMap.values.toList()
-        activeMap.clear()
+        val entries: List<RunningEntry>
+        synchronized(lock) {
+            entries = activeMap.values.toList()
+            activeMap.clear()
+            _activeRuns.value = emptyList()
+            _isRunning.value = false
+            releaseWakeLockLocked()
+        }
         entries.forEach { it.job.cancel() }
 
         hardware?.stopAll()
@@ -231,31 +259,36 @@ object ActionExecutor {
             }
         }
 
-        releaseWakeLock()
-        _activeRuns.value = emptyList()
-        _isRunning.value = false
         ExecutionForegroundService.stop(appCtx)
     }
 
-    private fun onRunFinished(appCtx: Context, runId: String, hadVolumeRestore: Boolean) {
-        activeMap.remove(runId)
+    private fun onRunFinished(appCtx: Context, runId: String) {
         overlayManager?.dismissIfOwner(runId)
 
-        val remaining = activeMap.values.toList()
-        if (remaining.isEmpty()) {
-            if (hadVolumeRestore) {
-                volumeGuard?.restoreAll()
+        val shouldStopFgs: Boolean
+        synchronized(lock) {
+            activeMap.remove(runId)
+            val remainingEmpty = activeMap.isEmpty()
+            if (remainingEmpty) {
+                if (volumeGuard?.hasSavedVolumes() == true) {
+                    volumeGuard?.restoreAll()
+                }
+                releaseWakeLockLocked()
+                shouldStopFgs = true
+            } else {
+                shouldStopFgs = false
             }
-            releaseWakeLock()
-            publishState(appCtx)
+            publishStateLocked(appCtx)
+        }
+
+        if (shouldStopFgs) {
             ExecutionForegroundService.stop(appCtx)
         } else {
-            publishState(appCtx)
             ExecutionForegroundService.startOrUpdate(appCtx)
         }
     }
 
-    private fun publishState(appCtx: Context) {
+    private fun publishStateLocked(appCtx: Context) {
         val list = activeMap.values
             .map { it.info }
             .sortedByDescending { it.startedAtMs }
@@ -271,8 +304,7 @@ object ActionExecutor {
         runId: String,
         stepIndex: Int,
         totalSteps: Int,
-        action: CueAction,
-        restoreFlag: AtomicBoolean
+        action: CueAction
     ) {
         AppLogger.i(
             "Exec",
@@ -280,19 +312,29 @@ object ActionExecutor {
         )
 
         if (action.delayBeforeMs > 0L) {
-            delay(action.delayBeforeMs.coerceAtMost(3_600_000L))
+            val cappedDelay = action.delayBeforeMs.coerceAtMost(3_600_000L)
+            if (cappedDelay > LONG_DELAY_WARN_MS) {
+                AppLogger.w(
+                    "Exec",
+                    "Long delay (${cappedDelay / 1000}s) exceeds WakeLock window; prefer AlarmManager trigger for long waits."
+                )
+            }
+            delay(cappedDelay)
         }
 
         when (action.type) {
             ActionType.DELAY -> {
                 val ms = action.durationMs.coerceIn(50L, 3_600_000L)
+                if (ms > LONG_DELAY_WARN_MS) {
+                    AppLogger.w(
+                        "Exec",
+                        "Long DELAY (${ms / 1000}s) exceeds WakeLock window; device sleep may drift timing."
+                    )
+                }
                 delay(ms)
             }
 
             ActionType.VOLUME -> {
-                if (action.autoRestoreVolume) {
-                    restoreFlag.set(true)
-                }
                 volumeGuard?.setVolumePercent(
                     stream = action.stream,
                     percent = action.levelPercent,
@@ -303,7 +345,10 @@ object ActionExecutor {
             ActionType.SOUND -> {
                 val file = ScenarioRepository.resolveMediaFile(appCtx, action.mediaFileName)
                 if (!action.mediaFileName.isNullOrBlank() && file == null) {
-                    AppLogger.w("Audio", "Media file '${action.mediaFileName}' not found on disk, falling back to built-in sound.")
+                    AppLogger.w(
+                        "Audio",
+                        "Media file '${action.mediaFileName}' not found on disk, falling back to built-in sound."
+                    )
                 }
                 hardware?.runSound(
                     builtInSound = action.builtInSound,
@@ -396,25 +441,21 @@ object ActionExecutor {
         AppLogger.i("FakeNotif", "Posted notification: '${action.title}'")
     }
 
-    private fun acquireWakeLock(appCtx: Context) {
-        synchronized(lock) {
-            if (wakeLock?.isHeld == true) return
-            runCatching {
-                val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CueSync:ActionExec").apply {
-                    setReferenceCounted(false)
-                    acquire(5 * 60 * 1000L)
-                }
+    private fun acquireWakeLockLocked(appCtx: Context) {
+        if (wakeLock?.isHeld == true) return
+        runCatching {
+            val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CueSync:ActionExec").apply {
+                setReferenceCounted(false)
+                acquire(WAKELOCK_MAX_MS)
             }
         }
     }
 
-    private fun releaseWakeLock() {
-        synchronized(lock) {
-            runCatching {
-                if (wakeLock?.isHeld == true) wakeLock?.release()
-            }
-            wakeLock = null
+    private fun releaseWakeLockLocked() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
         }
+        wakeLock = null
     }
 }
