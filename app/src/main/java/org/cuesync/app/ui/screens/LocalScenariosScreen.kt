@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.UploadFile
@@ -60,6 +61,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -90,6 +92,8 @@ import org.cuesync.app.engine.CueScenario
 import org.cuesync.app.engine.ExecutionMode
 import org.cuesync.app.engine.MediaImportResult
 import org.cuesync.app.engine.OverlayMode
+import org.cuesync.app.engine.PostActionRunner
+import org.cuesync.app.engine.PostScenarioAction
 import org.cuesync.app.engine.PresetBackupManager
 import org.cuesync.app.engine.PresetExportResult
 import org.cuesync.app.engine.PresetImportResult
@@ -117,6 +121,10 @@ fun LocalScenariosScreen(languageCode: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isRu = languageCode == AppPrefs.LANG_RU
+
+    LaunchedEffect(Unit) {
+        PostActionRunner.init(context)
+    }
 
     val scenarios by ScenarioRepository.scenarios.collectAsState()
     val activeRuns by ActionExecutor.activeRuns.collectAsState()
@@ -146,7 +154,6 @@ fun LocalScenariosScreen(languageCode: String) {
     var alarmVol by remember { mutableFloatStateOf(volumeGuard.getVolumePercent(AudioStreamType.ALARM).toFloat()) }
     var musicVol by remember { mutableFloatStateOf(volumeGuard.getVolumePercent(AudioStreamType.MUSIC).toFloat()) }
 
-    // Preset Export / Import launchers
     val exportJsonLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -234,8 +241,8 @@ fun LocalScenariosScreen(languageCode: String) {
                     Text(
                         text = tr(
                             isRu,
-                            "If -> Then triggers, exact timers, presets & action chains.",
-                            "Триггеры «Если → То», таймеры, пресеты и цепочки действий."
+                            "If -> Then triggers, exact timers, post-actions & presets.",
+                            "Триггеры «Если → То», таймеры, финалы и пресеты."
                         ),
                         color = CueColors.TextSecondary,
                         fontSize = 13.sp
@@ -266,7 +273,7 @@ fun LocalScenariosScreen(languageCode: String) {
             }
         }
 
-        // Active Runs & Armed Timers Control Panel (selective stop + emergency STOP ALL)
+        // Active Runs & Armed Timers Control Panel
         if (activeRuns.isNotEmpty() || armedScenarios.isNotEmpty()) {
             item {
                 NeonCard(
@@ -405,7 +412,7 @@ fun LocalScenariosScreen(languageCode: String) {
             }
         }
 
-        // Stage 3: Trigger Monitor & Notification Listener Status Card
+        // Trigger Monitor Card
         item {
             val notifPermOk = PermissionHelper.isNotificationListenerEnabled(context)
             NeonCard(
@@ -531,7 +538,7 @@ fun LocalScenariosScreen(languageCode: String) {
             }
         }
 
-        // Stage 3: Preset Export / Import (.json / .zip)
+        // Preset Export / Import
         item {
             NeonCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
@@ -593,7 +600,7 @@ fun LocalScenariosScreen(languageCode: String) {
             }
         }
 
-        // Quick Test & Live Volume Deck (collapsible)
+        // Quick Test & Live Volume Deck
         item {
             NeonCard(
                 modifier = Modifier.fillMaxWidth(),
@@ -812,23 +819,37 @@ fun LocalScenariosScreen(languageCode: String) {
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(Modifier.height(4.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StatusPill(
-                                    text = if (scenario.executionMode == ExecutionMode.PARALLEL) {
-                                        tr(isRu, "Parallel", "Параллельно")
-                                    } else {
-                                        tr(isRu, "Sequential", "По очереди")
-                                    },
-                                    accentColor = CueColors.NeonViolet
-                                )
-                                StatusPill(
-                                    text = triggerLabel(scenario.trigger, isRu),
-                                    accentColor = when {
-                                        isArmed -> CueColors.NeonAmber
-                                        isAutoTrigger && scenario.enabled -> CueColors.NeonGreen
-                                        else -> CueColors.NeonCyan
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                item {
+                                    StatusPill(
+                                        text = if (scenario.executionMode == ExecutionMode.PARALLEL) {
+                                            tr(isRu, "Parallel", "Параллельно")
+                                        } else {
+                                            tr(isRu, "Sequential", "По очереди")
+                                        },
+                                        accentColor = CueColors.NeonViolet
+                                    )
+                                }
+                                item {
+                                    StatusPill(
+                                        text = triggerLabel(scenario.trigger, isRu),
+                                        accentColor = when {
+                                            isArmed -> CueColors.NeonAmber
+                                            isAutoTrigger && scenario.enabled -> CueColors.NeonGreen
+                                            else -> CueColors.NeonCyan
+                                        }
+                                    )
+                                }
+                                if (scenario.postAction != PostScenarioAction.NONE) {
+                                    item {
+                                        val isRoot = scenario.postAction == PostScenarioAction.ROOT_SHUTDOWN ||
+                                            scenario.postAction == PostScenarioAction.ROOT_REBOOT
+                                        StatusPill(
+                                            text = postActionBadge(scenario.postAction, isRu),
+                                            accentColor = if (isRoot) CueColors.NeonRed else CueColors.NeonAmber
+                                        )
                                     }
-                                )
+                                }
                             }
                         }
 
@@ -916,7 +937,7 @@ fun LocalScenariosScreen(languageCode: String) {
                         } else {
                             Button(
                                 onClick = {
-                                    if (scenario.actions.isEmpty()) {
+                                    if (scenario.actions.isEmpty() && scenario.postAction == PostScenarioAction.NONE) {
                                         Toast.makeText(
                                             context,
                                             tr(isRu, "Add at least one action first", "Сначала добавьте хотя бы одно действие"),
@@ -985,7 +1006,6 @@ fun LocalScenariosScreen(languageCode: String) {
         }
     }
 
-    // Full-screen Scenario Editor Dialog
     editingScenario?.let { draft ->
         ScenarioEditorDialog(
             initial = draft,
@@ -1028,6 +1048,10 @@ private fun ScenarioEditorDialog(
     onDismiss: () -> Unit,
     onSave: (CueScenario) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val rootPowerAllowed by PostActionRunner.rootPowerAllowed.collectAsState()
+
     var name by remember { mutableStateOf(initial.name) }
     var mode by remember { mutableStateOf(initial.executionMode) }
     var triggerType by remember { mutableStateOf(initial.trigger.type) }
@@ -1037,6 +1061,8 @@ private fun ScenarioEditorDialog(
     var packageFilter by remember { mutableStateOf(initial.trigger.packageFilter) }
     var keywordFilter by remember { mutableStateOf(initial.trigger.keywordFilter) }
     var cooldownText by remember { mutableStateOf(initial.trigger.cooldownSeconds.toString()) }
+    var postAction by remember { mutableStateOf(initial.postAction) }
+    var postDurationSec by remember { mutableStateOf((initial.postActionDurationMs / 1000L).coerceAtLeast(2L).toString()) }
     var actions by remember { mutableStateOf(initial.actions) }
 
     var editingActionIndex by remember { mutableStateOf<Int?>(null) }
@@ -1081,12 +1107,15 @@ private fun ScenarioEditorDialog(
                                 keywordFilter = keywordFilter.trim(),
                                 cooldownSeconds = (cooldownText.toIntOrNull() ?: 30).coerceIn(1, 86_400)
                             )
+                            val postMs = (postDurationSec.toLongOrNull() ?: 10L).coerceIn(2L, 300L) * 1000L
                             onSave(
                                 initial.copy(
                                     name = cleanName,
                                     executionMode = mode,
                                     trigger = trigger,
-                                    actions = actions
+                                    actions = actions,
+                                    postAction = postAction,
+                                    postActionDurationMs = postMs
                                 )
                             )
                         },
@@ -1144,7 +1173,7 @@ private fun ScenarioEditorDialog(
                         }
                     }
 
-                    // Trigger configuration (all 7 triggers)
+                    // Trigger configuration
                     item {
                         NeonCard(modifier = Modifier.fillMaxWidth()) {
                             Text(
@@ -1265,6 +1294,109 @@ private fun ScenarioEditorDialog(
                                 }
 
                                 TriggerType.MANUAL -> Unit
+                            }
+                        }
+                    }
+
+                    // Post-Scenario Action (Runs after all actions complete; works in Local, BT, and Rooms)
+                    item {
+                        val isRootSelected = postAction == PostScenarioAction.ROOT_SHUTDOWN ||
+                            postAction == PostScenarioAction.ROOT_REBOOT
+                        NeonCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            borderColor = if (isRootSelected) CueColors.NeonRed.copy(alpha = 0.65f) else CueColors.BorderSubtle
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = null,
+                                    tint = if (isRootSelected) CueColors.NeonRed else CueColors.NeonCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = tr(isRu, "After Completion (Final Action)", "После завершения (Финал)"),
+                                    color = CueColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            Spacer(Modifier.height(8.dp))
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(PostScenarioAction.entries) { candidate ->
+                                    FilterChip(
+                                        selected = postAction == candidate,
+                                        onClick = { postAction = candidate },
+                                        label = { Text(postActionName(candidate, isRu), fontSize = 12.sp) },
+                                        colors = if (candidate == PostScenarioAction.ROOT_SHUTDOWN || candidate == PostScenarioAction.ROOT_REBOOT) {
+                                            FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = CueColors.NeonRed.copy(alpha = 0.22f),
+                                                selectedLabelColor = CueColors.NeonRed,
+                                                labelColor = CueColors.TextSecondary
+                                            )
+                                        } else {
+                                            cueChipColors()
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (postAction == PostScenarioAction.FAKE_SHUTDOWN || postAction == PostScenarioAction.FAKE_REBOOT) {
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = postDurationSec,
+                                    onValueChange = { postDurationSec = it.filter(Char::isDigit).take(3) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    label = { Text(tr(isRu, "Blackout / Boot screen duration (sec)", "Длительность чёрного экрана (сек)")) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = cueTextFieldColors()
+                                )
+                            }
+
+                            if (isRootSelected) {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = tr(
+                                        isRu,
+                                        "Optional Root-only power off/reboot (Magisk/KernelSU/APatch). Waits 3s before running so STOP ALL can abort. Works over BT & Rooms only if the target phone also enables this switch.",
+                                        "Опционально для устройств с Root (Magisk/KernelSU/APatch). Даёт 3 секунды на отмену через «СТОП ВСЁ». По BT и в Комнатах сработает только если на целевом телефоне тоже включён этот тумблер."
+                                    ),
+                                    color = CueColors.NeonAmber,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                ToggleRow(
+                                    label = tr(isRu, "Allow Root shutdown/reboot on this phone", "Разрешить Root-выключение на этом телефоне"),
+                                    checked = rootPowerAllowed,
+                                    onCheckedChange = { PostActionRunner.setRootPowerAllowed(context, it) }
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val ok = PostActionRunner.checkRootAccess()
+                                            val msg = if (ok) {
+                                                tr(isRu, "Root access confirmed (uid=0)", "Root-доступ подтверждён (uid=0)")
+                                            } else {
+                                                tr(isRu, "No Root access (su denied or missing)", "Root не найден или доступ отклонён")
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, CueColors.NeonRed.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.NeonRed)
+                                ) {
+                                    Text(tr(isRu, "Test Root Access (su)", "Проверить Root-доступ (su)"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
@@ -1490,7 +1622,6 @@ private fun ActionEditorDialog(
                     }
                 }
 
-                // Action Type Selector
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(ActionType.entries) { candidate ->
                         FilterChip(
@@ -1502,7 +1633,6 @@ private fun ActionEditorDialog(
                     }
                 }
 
-                // Delay before
                 OutlinedTextField(
                     value = delayBeforeSec,
                     onValueChange = { delayBeforeSec = it },
@@ -1923,6 +2053,24 @@ private fun triggerTypeName(type: TriggerType, isRu: Boolean): String = when (ty
     TriggerType.SCREEN_UNLOCK -> tr(isRu, "Unlock", "Разблокировка")
     TriggerType.CHARGING -> tr(isRu, "Charging", "Зарядка")
     TriggerType.SHAKE -> tr(isRu, "Shake", "Встряхивание")
+}
+
+private fun postActionName(action: PostScenarioAction, isRu: Boolean): String = when (action) {
+    PostScenarioAction.NONE -> tr(isRu, "None", "Нет")
+    PostScenarioAction.GO_HOME -> tr(isRu, "Home Screen", "На рабочий стол")
+    PostScenarioAction.FAKE_SHUTDOWN -> tr(isRu, "Fake Power Off", "Фейк-выключение")
+    PostScenarioAction.FAKE_REBOOT -> tr(isRu, "Fake Reboot", "Фейк-перезагрузка")
+    PostScenarioAction.ROOT_SHUTDOWN -> tr(isRu, "Root: Power Off", "Root: Выключить")
+    PostScenarioAction.ROOT_REBOOT -> tr(isRu, "Root: Reboot", "Root: Перезагрузить")
+}
+
+private fun postActionBadge(action: PostScenarioAction, isRu: Boolean): String = when (action) {
+    PostScenarioAction.NONE -> ""
+    PostScenarioAction.GO_HOME -> tr(isRu, "HOME", "ДОМОЙ")
+    PostScenarioAction.FAKE_SHUTDOWN -> tr(isRu, "BLACKOUT", "ФЕЙК-ВЫКЛ")
+    PostScenarioAction.FAKE_REBOOT -> tr(isRu, "REBOOT UI", "ФЕЙК-РЕБУТ")
+    PostScenarioAction.ROOT_SHUTDOWN -> tr(isRu, "ROOT OFF", "ROOT ВЫКЛ")
+    PostScenarioAction.ROOT_REBOOT -> tr(isRu, "ROOT REBOOT", "ROOT РЕБУТ")
 }
 
 private fun triggerLabel(trigger: ScenarioTrigger, isRu: Boolean): String = when (trigger.type) {
