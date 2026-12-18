@@ -93,11 +93,12 @@ jobs:
       - name: Build Static Binaries
         run: |
           if [ ! -f server/go.mod ]; then
-            echo "Go relay server is not added yet (planned for Stage 5). Skipping."
+            echo "Go relay server is not added yet. Skipping."
             exit 0
           fi
           mkdir -p dist-relay
           cd server
+          go mod tidy
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../dist-relay/cuesync-relay-linux-amd64 ./cmd/relay
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../dist-relay/cuesync-relay-linux-arm64 ./cmd/relay
           ls -lh ../dist-relay/
