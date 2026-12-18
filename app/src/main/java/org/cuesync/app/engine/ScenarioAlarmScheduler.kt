@@ -27,6 +27,9 @@ object ScenarioAlarmScheduler {
     const val ACTION_KILL_ALL = "org.cuesync.app.ACTION_KILL_ALL"
     const val EXTRA_SCENARIO_ID = "extra_scenario_id"
 
+    private const val ACTION_EXACT_ALARM_CHANGED =
+        "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
+
     fun computeTriggerEpochMs(trigger: ScenarioTrigger): Long {
         val now = System.currentTimeMillis()
         return when (trigger.type) {
@@ -54,7 +57,7 @@ object ScenarioAlarmScheduler {
         return armScenarioAt(context, scenario, targetMs)
     }
 
-    /** Schedules a scenario for an exact UTC epoch timestamp (also reused by Stage 4 BT & Stage 6 Rooms). */
+    /** Schedules a scenario for an exact UTC epoch timestamp (also reused by BT & Rooms). */
     fun armScenarioAt(context: Context, scenario: CueScenario, triggerAtEpochMs: Long): ArmResult {
         val appCtx = context.applicationContext
         val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
@@ -77,7 +80,10 @@ object ScenarioAlarmScheduler {
                 am.setAlarmClock(info, firePending)
                 usedExact = true
             } else {
-                // Graceful fallback if user hasn't granted SCHEDULE_EXACT_ALARM yet
+                AppLogger.w(
+                    "Alarm",
+                    "SCHEDULE_EXACT_ALARM not granted: falling back to inexact alarm (Android 12+ may restrict background FGS)."
+                )
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtEpochMs, firePending)
                 usedExact = false
             }
@@ -94,6 +100,34 @@ object ScenarioAlarmScheduler {
         val formatted = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(triggerAtEpochMs))
         AppLogger.i("Alarm", "Armed '${scenario.name}' for $formatted (exact=$usedExact)")
         return ArmResult(success = true, triggerAtEpochMs = triggerAtEpochMs, usedExactAlarm = usedExact)
+    }
+
+    /** Re-schedules still-future alarms and clears stale/expired timestamps after reboot or restart. */
+    fun reconcileArmedAlarms(context: Context) {
+        val appCtx = context.applicationContext
+        val now = System.currentTimeMillis()
+        val armedList = ScenarioRepository.scenarios.value.filter { it.armedAtEpochMs != null }
+        if (armedList.isEmpty()) return
+
+        var rescheduled = 0
+        var cleared = 0
+
+        for (sc in armedList) {
+            val targetMs = sc.armedAtEpochMs ?: continue
+            if (targetMs <= now + 1000L) {
+                ScenarioRepository.updateArmedTimestamp(sc.id, null)
+                cleared++
+            } else {
+                val res = armScenarioAt(appCtx, sc, targetMs)
+                if (res.success) {
+                    rescheduled++
+                } else {
+                    ScenarioRepository.updateArmedTimestamp(sc.id, null)
+                    cleared++
+                }
+            }
+        }
+        AppLogger.i("Alarm", "Reconciled armed timers: rescheduled=$rescheduled, clearedExpired=$cleared")
     }
 
     /** Cancels ONLY one specific armed scenario timer. */
@@ -125,6 +159,12 @@ object ScenarioAlarmScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
+
+    internal fun isExactAlarmStateChangedAction(action: String?): Boolean {
+        return action == ACTION_EXACT_ALARM_CHANGED ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED)
+    }
 }
 
 class ScenarioAlarmReceiver : BroadcastReceiver() {
@@ -133,18 +173,27 @@ class ScenarioAlarmReceiver : BroadcastReceiver() {
         AppLogger.init(appCtx)
         AppPrefs.init(appCtx)
         ScenarioRepository.init(appCtx)
+        PostActionRunner.init(appCtx)
 
-        when (intent?.action) {
-            ScenarioAlarmScheduler.ACTION_KILL_ALL -> {
+        val action = intent?.action
+        when {
+            action == ScenarioAlarmScheduler.ACTION_KILL_ALL -> {
                 AppLogger.w("Receiver", "Notification Kill-Switch pressed.")
                 ActionExecutor.stopAll(appCtx, cancelAlarms = true)
             }
 
-            ScenarioAlarmScheduler.ACTION_FIRE_SCENARIO -> {
+            action == Intent.ACTION_BOOT_COMPLETED ||
+                action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+                ScenarioAlarmScheduler.isExactAlarmStateChangedAction(action) -> {
+                AppLogger.i("Receiver", "System event '$action': reconciling timers and volumes.")
+                ActionExecutor.restorePendingVolumesIfIdle(appCtx)
+                ScenarioAlarmScheduler.reconcileArmedAlarms(appCtx)
+            }
+
+            action == ScenarioAlarmScheduler.ACTION_FIRE_SCENARIO -> {
                 val scenarioId = intent.getStringExtra(ScenarioAlarmScheduler.EXTRA_SCENARIO_ID)
                 if (scenarioId.isNullOrBlank()) return
 
-                // Brief WakeLock to bridge Deep Sleep -> ActionExecutor startup
                 val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 val wl = runCatching {
                     pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CueSync:AlarmBridge")?.apply {
