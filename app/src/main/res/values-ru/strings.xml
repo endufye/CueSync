@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_tagline">Open-source сценарии, Bluetooth-пульт и синхронные действия</string>
+
+    <!-- Common actions -->
+    <string name="action_continue">Продолжить</string>
+    <string name="action_save">Сохранить</string>
+    <string name="action_copy">Копировать</string>
+    <string name="action_clear">Очистить</string>
+    <string name="action_refresh">Обновить</string>
+    <string name="action_open_settings">Открыть настройки</string>
+    <string name="action_grant">Выдать</string>
+    <string name="action_granted">Выдано</string>
+    <string name="action_optional">Опционально</string>
+    <string name="action_required">Обязательно</string>
+    <string name="action_missing">Не выдано</string>
+    <string name="action_unsupported">Не требуется</string>
+
+    <!-- First-run language selection -->
+    <string name="lang_pick_title">Выберите язык</string>
+    <string name="lang_pick_subtitle">Выбор сохраняется локально, его можно изменить в любой момент в Настройках.</string>
+    <string name="lang_en">English</string>
+    <string name="lang_ru">Русский</string>
+    <string name="lang_saved_note">Интернет не требуется. Ноль трекеров.</string>
+
+    <!-- Bottom navigation -->
+    <string name="nav_hub">Главная</string>
+    <string name="nav_permissions">Права</string>
+    <string name="nav_logs">Логи</string>
+    <string name="nav_settings">Настройки</string>
+
+    <!-- Hub screen -->
+    <string name="hub_status_idle">Простой • 0 фоновых сервисов</string>
+    <string name="hub_status_stage">Этап 1: каркас</string>
+    <string name="hub_badge_no_root">БЕЗ ROOT</string>
+    <string name="hub_badge_no_gms">БЕЗ GMS</string>
+    <string name="hub_permissions_progress">Обязательные права: %1$d / %2$d</string>
+    <string name="hub_open_wizard">Открыть Мастер разрешений</string>
+    <string name="hub_stage_badge">Этап %1$d</string>
+
+    <string name="hub_mode_local_title">Локальный конструктор</string>
+    <string name="hub_mode_local_desc">Цепочки «Если → То», точные таймеры, звук, TTS, фонарик, вибро и оверлей.</string>
+    <string name="hub_mode_bt_title">Bluetooth-пульт (RFCOMM)</string>
+    <string name="hub_mode_bt_desc">Прямое управление двумя телефонами и отложенный запуск без интернета.</string>
+    <string name="hub_mode_room_title">Интернет-комнаты (Sync)</string>
+    <string name="hub_mode_room_desc">Групповые действия через Go-релей с явным согласием и синхронизацией часов.</string>
+
+    <string name="hub_card_device_title">Сводка устройства</string>
+    <string name="hub_device_format">%1$s %2$s • Android %3$s (API %4$d)</string>
+    <string name="hub_relay_label">Relay URL</string>
+    <string name="hub_relay_tls_ok">TLS (wss://)</string>
+    <string name="hub_relay_tls_plain">Без шифрования (ws://)</string>
+    <string name="hub_relay_unset">Не задан</string>
+    <string name="hub_coming_soon_note">Этот модуль добавляется на следующих этапах. Сейчас проверьте права и логи на вашем устройстве.</string>
+
+    <!-- Permission wizard -->
+    <string name="perm_title">Мастер разрешений</string>
+    <string name="perm_subtitle">Выдавайте только нужные права. Всё работает локально и по явному согласию.</string>
+    <string name="perm_summary_ready">Выдано обязательных: %1$d из %2$d</string>
+
+    <string name="perm_notifications_title">Уведомления (Android 13+)</string>
+    <string name="perm_notifications_desc">Нужны для постоянной кнопки «СТОП ВСЁ» и локальных фейк-уведомлений.</string>
+
+    <string name="perm_exact_alarm_title">Точные будильники (Android 12+)</string>
+    <string name="perm_exact_alarm_desc">Позволяют таймерам, Armed BT и общим сценариям срабатывать вовремя из Doze.</string>
+
+    <string name="perm_overlay_title">Поверх других окон</string>
+    <string name="perm_overlay_desc">Нужно для полноэкранных картинок, GIF, текста и временной яркости.</string>
+
+    <string name="perm_notif_listener_title">Доступ к уведомлениям</string>
+    <string name="perm_notif_listener_desc">Опциональный триггер: запуск локального сценария при входящем уведомлении.</string>
+
+    <string name="perm_dnd_title">Не беспокоить (DND)</string>
+    <string name="perm_dnd_desc">Опционально: даёт менять громкость звонка и уведомлений при включённом DND.</string>
+
+    <string name="perm_bt_title">Bluetooth Classic</string>
+    <string name="perm_bt_desc_12">Нужен для RFCOMM-пульта между двумя телефонами (флаг neverForLocation на Android 12+).</string>
+    <string name="perm_bt_desc_legacy">На Android 8–11 для поиска Bluetooth-устройств требуется доступ к геолокации.</string>
+
+    <string name="perm_battery_title">Без оптимизации батареи</string>
+    <string name="perm_battery_desc">Снижает шанс, что система убьёт активный таймер или сессию пульта/комнаты.</string>
+
+    <string name="perm_restricted_title">Ограниченные настройки (Android 13+)</string>
+    <string name="perm_restricted_desc">Если после установки APK с GitHub переключатель «Доступ к уведомлениям» серый: О приложении → 3 точки сверху справа → Разрешить ограниченные настройки.</string>
+    <string name="perm_open_app_info">О приложении</string>
+
+    <string name="perm_oem_title">Подсказки для %1$s</string>
+    <string name="perm_oem_xiaomi">HyperOS / MIUI: включите Автозапуск, разрешите «Всплывающие окна в фоне» и выберите «Нет ограничений» в контроле активности.</string>
+    <string name="perm_oem_samsung">One UI: добавьте CueSync в «Никогда не спящие приложения» (Батарея → Ограничения фонового использования) и отключите автосброс прав.</string>
+    <string name="perm_oem_honor_huawei">MagicOS / EMUI: в «Запуске приложений» переключите CueSync на ручное управление и включите автозапуск, косвенный запуск и работу в фоне.</string>
+    <string name="perm_oem_generic">AOSP / Другое: оставьте работу в фоне без ограничений и разрешите точные будильники. При сбое оверлея проверьте права в разделе «О приложении».</string>
+    <string name="perm_action_failed">Не удалось автоматически открыть этот системный экран. Откройте настройки Android вручную.</string>
+
+    <!-- Logs screen -->
+    <string name="logs_title">Логи и краши</string>
+    <string name="logs_subtitle">Хранятся только на устройстве. Копирование в один тап без USB-отладки.</string>
+    <string name="logs_empty">Записей пока нет.</string>
+    <string name="logs_tab_all">Все логи</string>
+    <string name="logs_tab_crashes">Краши</string>
+    <string name="logs_test_log">Тестовая запись</string>
+    <string name="logs_crash_banner">Последний краш: %1$s</string>
+    <string name="logs_copied_toast">Логи скопированы в буфер обмена</string>
+    <string name="logs_cleared_toast">Логи очищены</string>
+    <string name="logs_test_entry">Тестовая запись самопроверки из интерфейса.</string>
+
+    <!-- Settings screen -->
+    <string name="settings_title">Настройки</string>
+    <string name="settings_subtitle">Параметры сохраняются локально и не сбрасываются при перезапуске.</string>
+    <string name="settings_language_section">Язык интерфейса</string>
+    <string name="settings_language_desc">Применяется сразу без потери остальных настроек.</string>
+
+    <string name="settings_relay_section">Адрес релей-сервера</string>
+    <string name="settings_relay_desc">Свой WebSocket-адрес для Интернет-комнат (Этап 6), например wss://app.ficha.website:8443.</string>
+    <string name="settings_relay_hint">wss://app.ficha.website:8443</string>
+    <string name="settings_relay_save">Сохранить URL</string>
+    <string name="settings_relay_saved">Relay URL сохранён</string>
+    <string name="settings_relay_invalid">Адрес должен начинаться с wss:// или ws://</string>
+    <string name="settings_relay_reset">Очистить URL</string>
+    <string name="settings_relay_warning_plain">Незашифрованный ws:// — рекомендуется только для временного теста по IP.</string>
+    <string name="settings_relay_ok_tls">Настроено защищённое подключение wss://.</string>
+    <string name="settings_relay_empty_note">Необязательно для Этапов 1–4. Укажете после запуска Go-релея.</string>
+
+    <string name="settings_about_section">О приложении</string>
+    <string name="settings_version_label">Версия: %1$s (код %2$d)</string>
+    <string name="settings_package_label">Пакет: %1$s</string>
+    <string name="settings_privacy_note">Open-source • Ноль аналитики • Ноль трекеров • Ноль скрытых запросов.</string>
+</resources>
