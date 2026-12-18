@@ -80,12 +80,10 @@ object PresetBackupManager {
 
             context.contentResolver.openOutputStream(uri)?.use { rawOut ->
                 ZipOutputStream(rawOut).use { zos ->
-                    // 1. Write scenarios JSON
                     zos.putNextEntry(ZipEntry(PRESETS_ENTRY_NAME))
                     zos.write(payload.toByteArray(Charsets.UTF_8))
                     zos.closeEntry()
 
-                    // 2. Bundle referenced media files
                     val buffer = ByteArray(16 * 1024)
                     for (name in uniqueMediaNames) {
                         val file = ScenarioRepository.resolveMediaFile(context, name) ?: continue
@@ -142,8 +140,8 @@ object PresetBackupManager {
                 val jsonText = rawBytes.toString(Charsets.UTF_8)
                 val parsed = parseScenariosFlexible(jsonText)
                     ?: return PresetImportResult.Error("Invalid CueSync JSON preset format")
-                val importedCount = persistImportedScenarios(parsed)
-                AppLogger.i("Backup", "Imported $importedCount scenario(s) from JSON.")
+                val importedCount = persistImportedScenarios(parsed, mediaRenameMap = emptyMap())
+                AppLogger.i("Backup", "Imported $importedCount scenario(s) from JSON (disabled by default).")
                 PresetImportResult.Success(scenariosCount = importedCount, mediaCount = 0)
             }
         } catch (t: Throwable) {
@@ -153,91 +151,130 @@ object PresetBackupManager {
     }
 
     private fun importZipBytes(context: Context, zipBytes: ByteArray): PresetImportResult {
-        val mediaDir = File(context.applicationContext.filesDir, "media").apply {
+        val appCtx = context.applicationContext
+        val mediaDir = File(appCtx.filesDir, "media").apply {
             if (!exists()) mkdirs()
         }
+        // Stage media in cacheDir first; commit to files/media/ ONLY after presets.json validates
+        val stagingDir = File(appCtx.cacheDir, "zip_stage_${UUID.randomUUID().toString().take(8)}").apply {
+            mkdirs()
+        }
 
-        var jsonText: String? = null
-        var importedMedia = 0
-        var totalExtracted = 0L
+        try {
+            var jsonText: String? = null
+            var totalExtracted = 0L
+            val stagedMedia = mutableMapOf<String, File>()
 
-        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
-            val buffer = ByteArray(16 * 1024)
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                if (entry.isDirectory) {
-                    zis.closeEntry()
-                    continue
-                }
-
-                val entryName = entry.name.replace('\\', '/')
-                when {
-                    entryName.equals(PRESETS_ENTRY_NAME, ignoreCase = true) ||
-                        (jsonText == null && entryName.endsWith(".json", ignoreCase = true) && !entryName.contains("/")) -> {
-                        val baos = ByteArrayOutputStream()
-                        var entryLen = 0L
-                        while (true) {
-                            val read = zis.read(buffer)
-                            if (read <= 0) break
-                            entryLen += read
-                            totalExtracted += read
-                            if (entryLen > MAX_JSON_BYTES || totalExtracted > MAX_TOTAL_IMPORT_BYTES) {
-                                return PresetImportResult.Error("Archive exceeds safe size limit")
-                            }
-                            baos.write(buffer, 0, read)
-                        }
-                        jsonText = baos.toString("UTF-8")
+            ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (entry.isDirectory) {
+                        zis.closeEntry()
+                        continue
                     }
 
-                    entryName.startsWith(MEDIA_DIR_PREFIX, ignoreCase = true) -> {
-                        // Zip-slip protection: strip any directory segments
-                        val safeName = File(entryName).name
-                        if (safeName.isBlank() || safeName == "." || safeName == "..") {
-                            zis.closeEntry()
-                            continue
-                        }
-                        val targetFile = File(mediaDir, safeName)
-                        var fileBytes = 0L
-                        var exceeded = false
-
-                        targetFile.outputStream().use { out ->
+                    val entryName = entry.name.replace('\\', '/')
+                    when {
+                        entryName.equals(PRESETS_ENTRY_NAME, ignoreCase = true) ||
+                            (jsonText == null && entryName.endsWith(".json", ignoreCase = true) && !entryName.contains("/")) -> {
+                            val baos = ByteArrayOutputStream()
+                            var entryLen = 0L
                             while (true) {
                                 val read = zis.read(buffer)
                                 if (read <= 0) break
-                                fileBytes += read
+                                entryLen += read
                                 totalExtracted += read
-                                if (fileBytes > ScenarioRepository.MAX_MEDIA_BYTES ||
-                                    totalExtracted > MAX_TOTAL_IMPORT_BYTES
-                                ) {
-                                    exceeded = true
-                                    break
+                                if (entryLen > MAX_JSON_BYTES || totalExtracted > MAX_TOTAL_IMPORT_BYTES) {
+                                    return PresetImportResult.Error("Archive exceeds safe size limit")
                                 }
-                                out.write(buffer, 0, read)
+                                baos.write(buffer, 0, read)
+                            }
+                            jsonText = baos.toString("UTF-8")
+                        }
+
+                        entryName.startsWith(MEDIA_DIR_PREFIX, ignoreCase = true) -> {
+                            val safeName = sanitizeName(File(entryName).name)
+                            if (safeName.isBlank()) {
+                                zis.closeEntry()
+                                continue
+                            }
+                            val stagedFile = File(stagingDir, safeName)
+                            var fileBytes = 0L
+                            var exceeded = false
+
+                            stagedFile.outputStream().use { out ->
+                                while (true) {
+                                    val read = zis.read(buffer)
+                                    if (read <= 0) break
+                                    fileBytes += read
+                                    totalExtracted += read
+                                    if (fileBytes > ScenarioRepository.MAX_MEDIA_BYTES ||
+                                        totalExtracted > MAX_TOTAL_IMPORT_BYTES
+                                    ) {
+                                        exceeded = true
+                                        break
+                                    }
+                                    out.write(buffer, 0, read)
+                                }
+                            }
+
+                            if (exceeded) {
+                                stagedFile.delete()
+                                AppLogger.w("Backup", "Skipped media '$safeName' > 1.5 MB during ZIP import")
+                            } else {
+                                stagedMedia[safeName] = stagedFile
                             }
                         }
-
-                        if (exceeded) {
-                            targetFile.delete()
-                            AppLogger.w("Backup", "Skipped media '$safeName' > 1.5 MB during ZIP import")
-                        } else {
-                            importedMedia++
-                        }
                     }
+                    zis.closeEntry()
                 }
-                zis.closeEntry()
             }
+
+            val text = jsonText ?: return PresetImportResult.Error("No presets.json found inside ZIP")
+            val parsed = parseScenariosFlexible(text)
+                ?: return PresetImportResult.Error("Invalid presets.json inside ZIP")
+
+            // Only commit media files actually referenced by parsed scenarios, with unique prefixes
+            val referencedNames = parsed
+                .flatMap { it.actions }
+                .mapNotNull { it.mediaFileName?.takeIf(String::isNotBlank) }
+                .map { sanitizeName(File(it).name) }
+                .toSet()
+
+            val renameMap = mutableMapOf<String, String>()
+            var importedMedia = 0
+
+            for ((origSafeName, stagedFile) in stagedMedia) {
+                if (!referencedNames.contains(origSafeName)) continue
+                val uniqueName = "imp_${UUID.randomUUID().toString().take(8)}_${origSafeName}".take(80)
+                val destFile = File(mediaDir, uniqueName)
+                if (!stagedFile.renameTo(destFile)) {
+                    stagedFile.copyTo(destFile, overwrite = true)
+                    stagedFile.delete()
+                }
+                renameMap[origSafeName] = uniqueName
+                importedMedia++
+            }
+
+            if (importedMedia > 0) {
+                ScenarioRepository.enforceMediaQuota(mediaDir)
+            }
+
+            val importedCount = persistImportedScenarios(parsed, mediaRenameMap = renameMap)
+            AppLogger.i(
+                "Backup",
+                "Imported $importedCount scenario(s) (disabled by default) and $importedMedia media file(s) from ZIP."
+            )
+            return PresetImportResult.Success(scenariosCount = importedCount, mediaCount = importedMedia)
+        } finally {
+            runCatching { stagingDir.deleteRecursively() }
         }
+    }
 
-        val text = jsonText ?: return PresetImportResult.Error("No presets.json found inside ZIP")
-        val parsed = parseScenariosFlexible(text)
-            ?: return PresetImportResult.Error("Invalid presets.json inside ZIP")
-
-        val importedCount = persistImportedScenarios(parsed)
-        AppLogger.i(
-            "Backup",
-            "Imported $importedCount scenario(s) and $importedMedia media file(s) from ZIP."
-        )
-        return PresetImportResult.Success(scenariosCount = importedCount, mediaCount = importedMedia)
+    private fun sanitizeName(raw: String): String {
+        val cleaned = raw.replace(Regex("[^A-Za-z0-9._-]"), "_").trimStart('.')
+        return if (cleaned == "." || cleaned == "..") "" else cleaned.take(64)
     }
 
     private fun parseScenariosFlexible(jsonText: String): List<CueScenario>? {
@@ -254,7 +291,10 @@ object PresetBackupManager {
         return null
     }
 
-    private fun persistImportedScenarios(scenarios: List<CueScenario>): Int {
+    private fun persistImportedScenarios(
+        scenarios: List<CueScenario>,
+        mediaRenameMap: Map<String, String>
+    ): Int {
         val existingIds = ScenarioRepository.scenarios.value.map { it.id }.toMutableSet()
         var count = 0
         for (raw in scenarios) {
@@ -264,8 +304,23 @@ object PresetBackupManager {
                 raw.id
             }
             existingIds.add(uniqueId)
+
+            val remappedActions = raw.actions.map { act ->
+                val rawMedia = act.mediaFileName
+                if (rawMedia.isNullOrBlank()) {
+                    act
+                } else {
+                    val safe = sanitizeName(File(rawMedia).name)
+                    val renamed = mediaRenameMap[safe]
+                    if (renamed != null) act.copy(mediaFileName = renamed) else act
+                }
+            }
+
+            // Security: imported scenarios start disabled so user reviews triggers/post-actions first
             val safeScenario = raw.copy(
                 id = uniqueId,
+                enabled = false,
+                actions = remappedActions,
                 armedAtEpochMs = null
             )
             ScenarioRepository.upsert(safeScenario)
