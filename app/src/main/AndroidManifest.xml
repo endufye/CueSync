@@ -94,6 +94,12 @@
                 android:value="User-enabled local trigger monitor for screen unlock, charging, and shake events." />
         </service>
 
+        <!-- User-initiated Bluetooth Classic RFCOMM remote FGS (0 MB when idle) -->
+        <service
+            android:name=".bt.BluetoothSessionService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
         <!-- Exact alarm & notification Kill-Switch receiver -->
         <receiver
             android:name=".engine.ScenarioAlarmReceiver"
