@@ -5,6 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2
+
 android {
     namespace = "org.cuesync.app"
     compileSdk = 35
@@ -13,8 +15,8 @@ android {
         applicationId = "org.cuesync.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-stage1"
+        versionCode = ciRunNumber
+        versionName = "0.2.0-stage2"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -41,10 +43,16 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            val hasReleaseKey = file("release.jks").exists() &&
-                !System.getenv("KEYSTORE_PASSWORD").isNullOrBlank() &&
-                !System.getenv("KEY_ALIAS").isNullOrBlank() &&
-                !System.getenv("KEY_PASSWORD").isNullOrBlank()
+            val ksExists = file("release.jks").exists()
+            val hasStorePw = !System.getenv("KEYSTORE_PASSWORD").isNullOrBlank()
+            val hasAlias = !System.getenv("KEY_ALIAS").isNullOrBlank()
+            val hasKeyPw = !System.getenv("KEY_PASSWORD").isNullOrBlank()
+            val hasReleaseKey = ksExists && hasStorePw && hasAlias && hasKeyPw
+
+            println(
+                "CueSync signing check -> jks=$ksExists, storePw=$hasStorePw, " +
+                    "alias=$hasAlias, keyPw=$hasKeyPw => mode=${if (hasReleaseKey) "RELEASE" else "DEBUG_FALLBACK"}"
+            )
 
             signingConfig = if (hasReleaseKey) {
                 signingConfigs.getByName("release")
