@@ -92,7 +92,11 @@ object AppPrefs {
         val effective = trimmed.ifEmpty { DEFAULT_RELAY_URL }
         val parsed = runCatching { Uri.parse(effective) }.getOrNull() ?: return false
         val scheme = parsed.scheme?.lowercase(Locale.US)
-        if ((scheme != "wss" && scheme != "ws") || parsed.host.isNullOrBlank()) {
+        val host = parsed.host?.lowercase(Locale.US)
+        if (host.isNullOrBlank()) return false
+
+        val isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        if (scheme != "wss" && !(scheme == "ws" && isLoopback)) {
             return false
         }
 
