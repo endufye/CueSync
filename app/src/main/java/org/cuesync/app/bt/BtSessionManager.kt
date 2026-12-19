@@ -79,6 +79,7 @@ data class BtUiState(
 
 object BtSessionManager {
     private const val HANDSHAKE_TIMEOUT_MS = 10_000L
+    private const val CONTROLLER_ACK_TIMEOUT_MS = 50_000L
     private const val IDLE_WATCHDOG_TIMEOUT_MS = 25_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -329,8 +330,8 @@ object BtSessionManager {
                 val shouldClose = handleTargetPacket(appCtx, frame, output)
                 if (shouldClose) break
             }
-        } catch (_: CancellationException) {
-            throw CancellationException()
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             AppLogger.i("BT", "Target client session ended: ${t.message}")
         } finally {
@@ -412,7 +413,6 @@ object BtSessionManager {
             }
 
             BtPacketType.MEDIA_UPLOAD -> {
-                // Only ACK when final chunk completes
                 if (pkt.isFinalChunk) {
                     val saved = frame.savedMediaFile
                     AppLogger.i("BT", "Target received media '${saved?.name}' (${saved?.length() ?: 0} bytes)")
@@ -476,7 +476,8 @@ object BtSessionManager {
                     context = appCtx,
                     cancelAlarms = true,
                     stopTriggerMonitor = false,
-                    disconnectBt = false
+                    disconnectBt = false,
+                    disconnectRoom = false
                 )
                 scope.launch {
                     sendPacket(
@@ -577,7 +578,21 @@ object BtSessionManager {
                 )
 
                 val mediaDir = File(appCtx.filesDir, "media")
-                val ackFrame = BtProtocol.readFrame(input, mediaDir, allowBinary = false)
+                val ackDone = AtomicBoolean(false)
+                val ackTimer = scope.launch {
+                    delay(CONTROLLER_ACK_TIMEOUT_MS)
+                    if (!ackDone.get()) {
+                        AppLogger.w("BT", "Controller timed out waiting for HELLO_ACK")
+                        runCatching { localSocket.close() }
+                    }
+                }
+                val ackFrame = try {
+                    BtProtocol.readFrame(input, mediaDir, allowBinary = false)
+                } finally {
+                    ackDone.set(true)
+                    ackTimer.cancel()
+                }
+
                 if (ackFrame.packet.type != BtPacketType.HELLO_ACK || !ackFrame.packet.accepted) {
                     val reason = ackFrame.packet.message.ifBlank { "Connection rejected" }
                     AppLogger.w("BT", "Controller handshake rejected: $reason")
@@ -588,6 +603,8 @@ object BtSessionManager {
                 }
 
                 val targetName = ackFrame.packet.deviceName.ifBlank { device.name }
+                val lastActivityMs = AtomicLong(System.currentTimeMillis())
+
                 _uiState.update {
                     it.copy(
                         state = BtConnectionState.CONTROLLER_CONNECTED,
@@ -615,9 +632,24 @@ object BtSessionManager {
                     }
                 }
 
+                watchdogJob?.cancel()
+                watchdogJob = scope.launch {
+                    while (isActive && sessionCounter.get() == myToken &&
+                        _uiState.value.state == BtConnectionState.CONTROLLER_CONNECTED
+                    ) {
+                        delay(5000L)
+                        if (System.currentTimeMillis() - lastActivityMs.get() > IDLE_WATCHDOG_TIMEOUT_MS) {
+                            AppLogger.w("BT", "Controller idle watchdog: no reply for ${IDLE_WATCHDOG_TIMEOUT_MS / 1000}s, closing socket.")
+                            runCatching { localSocket.close() }
+                            break
+                        }
+                    }
+                }
+
                 // Controller only receives JSON control/telemetry frames (allowBinary = false)
                 while (isActive && sessionCounter.get() == myToken) {
                     val frame = BtProtocol.readFrame(input, mediaDir, allowBinary = false)
+                    lastActivityMs.set(System.currentTimeMillis())
                     handleControllerPacket(frame.packet)
                     if (frame.packet.type == BtPacketType.DISCONNECT) break
                 }
@@ -633,6 +665,8 @@ object BtSessionManager {
                 if (sessionCounter.get() == myToken) {
                     heartbeatJob?.cancel()
                     heartbeatJob = null
+                    watchdogJob?.cancel()
+                    watchdogJob = null
                     closeSocketsOnly()
                     if (_uiState.value.state != BtConnectionState.IDLE) {
                         _uiState.update { prev ->
@@ -709,7 +743,7 @@ object BtSessionManager {
                 if (!alreadyOnTarget) {
                     val file = ScenarioRepository.resolveMediaFile(appCtx, mediaName)
                     if (file != null) {
-                        val uploaded = streamMediaChunked(file)
+                        val uploaded = streamMediaChunked(file, manageTransferFlag = true)
                         if (!uploaded) return@launch
                     }
                 }
@@ -747,7 +781,7 @@ object BtSessionManager {
                 for (name in mediaNames) {
                     val file = ScenarioRepository.resolveMediaFile(appCtx, name) ?: continue
                     AppLogger.i("BT", "Streaming media '${file.name}' (${file.length()} bytes) in 64 KB chunks")
-                    val ok = streamMediaChunked(file)
+                    val ok = streamMediaChunked(file, manageTransferFlag = false)
                     if (!ok) {
                         updateStatus("Transfer cancelled")
                         return@launch
@@ -789,13 +823,12 @@ object BtSessionManager {
         cancelMediaUpload.set(true)
 
         val wasActive = _uiState.value.state != BtConnectionState.IDLE
-        if (wasActive && activeOut != null) {
-            runCatching {
-                synchronized(writeLock) {
-                    activeOut?.let { BtProtocol.writeFrame(it, BtPacket(type = BtPacketType.DISCONNECT)) }
-                }
-            }
-        }
+        val outToClose = activeOut
+        val sockToClose = activeSocket
+        val srvToClose = serverSocket
+        activeOut = null
+        activeSocket = null
+        serverSocket = null
 
         pendingApproval?.complete(false)
         pendingApproval = null
@@ -808,20 +841,44 @@ object BtSessionManager {
         sessionJob?.cancel()
         sessionJob = null
 
-        closeSocketsOnly()
         _uiState.update { prev ->
             BtUiState(lastStatusMessage = if (wasActive) "Disconnected" else prev.lastStatusMessage)
         }
         BluetoothSessionService.stop(appCtx)
+
+        // Never block the calling (Main) thread on BT socket I/O or writeLock
+        if (outToClose != null || sockToClose != null || srvToClose != null) {
+            scope.launch(Dispatchers.IO) {
+                if (wasActive && outToClose != null && sockToClose != null) {
+                    val sendJob = launch {
+                        runCatching {
+                            synchronized(writeLock) {
+                                BtProtocol.writeFrame(outToClose, BtPacket(type = BtPacketType.DISCONNECT))
+                            }
+                        }
+                    }
+                    withTimeoutOrNull(400L) { sendJob.join() }
+                    if (sendJob.isActive) {
+                        runCatching { sockToClose.close() }
+                        sendJob.cancel()
+                    }
+                }
+                runCatching { outToClose?.close() }
+                runCatching { sockToClose?.close() }
+                runCatching { srvToClose?.close() }
+            }
+        }
     }
 
     // ===================== INTERNAL HELPERS =====================
 
-    private fun streamMediaChunked(file: File): Boolean {
+    private fun streamMediaChunked(file: File, manageTransferFlag: Boolean = true): Boolean {
         val totalSize = file.length()
         if (totalSize <= 0L || totalSize > ScenarioRepository.MAX_MEDIA_BYTES) return false
 
-        _uiState.update { it.copy(isTransferring = true) }
+        if (manageTransferFlag) {
+            _uiState.update { it.copy(isTransferring = true) }
+        }
         val buf = ByteArray(BtProtocol.MEDIA_CHUNK_BYTES)
         var offset = 0L
 
@@ -854,7 +911,9 @@ object BtSessionManager {
             AppLogger.w("BT", "Chunked upload failed for '${file.name}': ${t.message}")
             false
         } finally {
-            _uiState.update { it.copy(isTransferring = false) }
+            if (manageTransferFlag) {
+                _uiState.update { it.copy(isTransferring = false) }
+            }
         }
     }
 
