@@ -26,6 +26,7 @@ import org.cuesync.app.MainActivity
 import org.cuesync.app.R
 import org.cuesync.app.core.AppLogger
 import org.cuesync.app.core.AppPrefs
+import org.cuesync.app.core.ForegroundServiceGuard
 import org.cuesync.app.engine.ActionExecutor
 import org.cuesync.app.engine.ScenarioAlarmReceiver
 import org.cuesync.app.engine.ScenarioAlarmScheduler
@@ -33,7 +34,6 @@ import org.cuesync.app.engine.ScenarioRepository
 import org.cuesync.app.engine.TriggerType
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 class TriggerMonitorService : Service(), SensorEventListener {
@@ -74,17 +74,27 @@ class TriggerMonitorService : Service(), SensorEventListener {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(this), fgsType)
         } catch (t: Throwable) {
             AppLogger.e("TriggerMon", "startForeground failed", t)
+            guard.onForegroundFailed()
             _isRunning.value = false
-            stopSelf()
+            stopSelfResult(startId)
             return START_NOT_STICKY
         }
 
-        // Prevent stuck FGS if stop() was called before onStartCommand executed
-        if (intent?.action == ACTION_STOP_MONITOR || stopRequested.get()) {
+        if (intent?.action == ACTION_STOP_MONITOR) {
+            cleanupMonitors()
+            _isRunning.value = false
+            if (guard.onForceStopInStartCommand()) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelfResult(startId)
+            }
+            return START_NOT_STICKY
+        }
+
+        if (guard.onForegroundEntered(isIdleNow = false)) {
             cleanupMonitors()
             _isRunning.value = false
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopSelfResult(startId)
             return START_NOT_STICKY
         }
 
@@ -96,6 +106,7 @@ class TriggerMonitorService : Service(), SensorEventListener {
 
     override fun onDestroy() {
         cleanupMonitors()
+        guard.onServiceDestroyed()
         _isRunning.value = false
         super.onDestroy()
     }
@@ -196,12 +207,12 @@ class TriggerMonitorService : Service(), SensorEventListener {
             val last = lastFiredByScenario[scenario.id] ?: 0L
             if (now - last < cooldownMs) {
                 val leftSec = ((cooldownMs - (now - last)) / 1000L).coerceAtLeast(1L)
-                AppLogger.i("TriggerMon", "Skipped '${scenario.name}' on $type (cooldown ${leftSec}s left)")
+                AppLogger.i("TriggerMon", "Skipped '${scenario.name}' on $type (cooldown${leftSec}s left)")
                 continue
             }
 
             lastFiredByScenario[scenario.id] = now
-            AppLogger.i("TriggerMon", "Firing '${scenario.name}' on $type")
+            AppLogger.i("TriggerMon", "Firing '${scenario.name}' on$type")
             ActionExecutor.runScenario(applicationContext, scenario)
         }
     }
@@ -230,7 +241,7 @@ class TriggerMonitorService : Service(), SensorEventListener {
         const val ACTION_START_OR_REFRESH = "org.cuesync.app.TRIGGER_MON_START"
         const val ACTION_STOP_MONITOR = "org.cuesync.app.TRIGGER_MON_STOP"
 
-        private val stopRequested = AtomicBoolean(false)
+        private val guard = ForegroundServiceGuard("TriggerMon")
         private val lastFiredByScenario = ConcurrentHashMap<String, Long>()
 
         private val _isRunning = MutableStateFlow(false)
@@ -238,27 +249,23 @@ class TriggerMonitorService : Service(), SensorEventListener {
 
         fun startOrRefresh(context: Context) {
             val appCtx = context.applicationContext
-            stopRequested.set(false)
             val intent = Intent(appCtx, TriggerMonitorService::class.java).apply {
                 action = ACTION_START_OR_REFRESH
             }
-            runCatching {
-                ContextCompat.startForegroundService(appCtx, intent)
-            }.onFailure { err ->
-                AppLogger.e("TriggerMon", "Failed to start TriggerMonitorService", err)
-            }
+            guard.requestStart(
+                context = appCtx,
+                intent = intent,
+                alwaysDeliverIntent = true
+            )
         }
 
         fun stop(context: Context) {
-            val appCtx = context.applicationContext
-            stopRequested.set(true)
             _isRunning.value = false
-            runCatching {
-                appCtx.stopService(Intent(appCtx, TriggerMonitorService::class.java))
-            }
+            guard.requestStop(context.applicationContext, TriggerMonitorService::class.java)
         }
 
         private fun updateNotification(context: Context) {
+            if (!guard.isRunning) return
             runCatching {
                 val nm = context.applicationContext
                     .getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
