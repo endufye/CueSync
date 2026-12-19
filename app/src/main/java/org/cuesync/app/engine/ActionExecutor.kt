@@ -22,6 +22,7 @@ import org.cuesync.app.R
 import org.cuesync.app.bt.BtSessionManager
 import org.cuesync.app.core.AppLogger
 import org.cuesync.app.core.PermissionHelper
+import org.cuesync.app.rooms.RoomSessionManager
 import org.cuesync.app.triggers.TriggerMonitorService
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -188,7 +189,6 @@ object ActionExecutor {
             }
         }
 
-        // Register and publish state BEFORE starting coroutine or FGS to eliminate fast-exit races
         synchronized(lock) {
             activeMap[info.runId] = RunningEntry(info = info, job = job)
             acquireWakeLockLocked(appCtx)
@@ -219,18 +219,19 @@ object ActionExecutor {
         matching.forEach { stopRun(context, it.info.runId) }
     }
 
-    /** Emergency Kill-Switch: stops ALL running actions, restores persisted volume, cancels timers, triggers and BT session. */
+    /** Emergency Kill-Switch: stops ALL running actions, restores volume, cancels timers, triggers, BT and Room. */
     fun stopAll(
         context: Context,
         cancelAlarms: Boolean = true,
         stopTriggerMonitor: Boolean = true,
-        disconnectBt: Boolean = true
+        disconnectBt: Boolean = true,
+        disconnectRoom: Boolean = true
     ) {
         val appCtx = context.applicationContext
         ensureComponents(appCtx)
         AppLogger.w(
             "KillSwitch",
-            "EMERGENCY STOP ALL triggered (cancelAlarms=$cancelAlarms, stopTriggers=$stopTriggerMonitor, disconnectBt=$disconnectBt)"
+            "EMERGENCY STOP ALL triggered (cancelAlarms=$cancelAlarms, stopTriggers=$stopTriggerMonitor, disconnectBt=$disconnectBt, disconnectRoom=$disconnectRoom)"
         )
 
         val entries: List<RunningEntry>
@@ -256,6 +257,11 @@ object ActionExecutor {
         if (disconnectBt) {
             scope.launch(Dispatchers.IO) {
                 BtSessionManager.disconnect(appCtx)
+            }
+        }
+        if (disconnectRoom) {
+            scope.launch(Dispatchers.IO) {
+                RoomSessionManager.disconnect(appCtx, closeIfHost = false)
             }
         }
 
