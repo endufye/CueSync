@@ -11,12 +11,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -27,6 +29,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Serializable
 data class RemoteVersionInfo(
@@ -78,6 +81,8 @@ object AppUpdateManager {
     private val _uiState = MutableStateFlow(UpdateUiState())
     val uiState: StateFlow<UpdateUiState> = _uiState.asStateFlow()
 
+    private val updateBusy = AtomicBoolean(false)
+
     @Volatile
     private var checkedThisLaunch = false
 
@@ -101,7 +106,7 @@ object AppUpdateManager {
         }
 
         val appCtx = context.applicationContext
-        cleanupOldApks(appCtx)
+        cleanupPartialFiles(appCtx)
 
         scope.launch {
             val url = "https://github.com/$repo/releases/download/latest/version.json?t=${System.currentTimeMillis()}"
@@ -120,14 +125,20 @@ object AppUpdateManager {
                     }
                     val body = resp.body?.string().orEmpty()
                     val remote = json.decodeFromString<RemoteVersionInfo>(body)
-                    if (remote.versionCode > BuildConfig.VERSION_CODE) {
+                    if (remote.versionCode > BuildConfig.VERSION_CODE && remote.mandatory) {
                         AppLogger.i(
                             "Update",
                             "Mandatory update found: #${remote.versionCode} (${remote.versionName}) > current #${BuildConfig.VERSION_CODE}"
                         )
+                        // Keep cached verified APK if Android restarted the process after unknown-sources toggle
+                        val cachedApk = File(File(appCtx.cacheDir, "updates"), "cuesync_update.apk")
+                        if (cachedApk.exists() && verifySha256(cachedApk, remote.sha256)) {
+                            lastDownloadedApk = cachedApk
+                        }
                         _uiState.value = UpdateUiState(requiredUpdate = remote)
                     } else {
                         AppLogger.i("Update", "App is up to date (#${BuildConfig.VERSION_CODE})")
+                        cleanupOldApks(appCtx)
                     }
                 }
             } catch (ce: CancellationException) {
@@ -151,23 +162,28 @@ object AppUpdateManager {
         val st = _uiState.value
         val apk = lastDownloadedApk
         if (!st.awaitingUnknownSourcesPermission || apk == null || !apk.exists()) return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()) {
+        val appCtx = context.applicationContext
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || appCtx.packageManager.canRequestPackageInstalls()) {
             _uiState.update { it.copy(awaitingUnknownSourcesPermission = false, errorMessage = "") }
-            launchStandardInstaller(context, apk)
+            launchStandardInstaller(appCtx, apk)
         }
     }
 
     fun startUpdate(context: Context, useRootSilentInstall: Boolean, isRu: Boolean) {
         val info = _uiState.value.requiredUpdate ?: return
-        if (_uiState.value.isDownloading || _uiState.value.isInstallingRoot) return
+        if (!updateBusy.compareAndSet(false, true)) return
 
         val repo = BuildConfig.GITHUB_REPO.trim()
-        if (repo.isBlank()) return
+        if (repo.isBlank()) {
+            updateBusy.set(false)
+            return
+        }
 
         val safeApkName = info.apkName.substringAfterLast('/').trim()
         if (!safeApkName.endsWith(".apk", ignoreCase = true) ||
             !safeApkName.matches(Regex("^[A-Za-z0-9._-]+$"))
         ) {
+            updateBusy.set(false)
             _uiState.update {
                 it.copy(errorMessage = if (isRu) "Некорректное имя файла обновления" else "Invalid update filename")
             }
@@ -175,39 +191,42 @@ object AppUpdateManager {
         }
 
         val appCtx = context.applicationContext
-        downloadJob?.cancel()
         downloadJob = scope.launch {
-            // Reuse already downloaded and verified APK if user tapped again
-            val existing = lastDownloadedApk
-            val apkFile = if (existing != null && existing.exists() && verifySha256(existing, info.sha256)) {
-                existing
-            } else {
-                downloadApk(appCtx, repo, safeApkName, info, isRu) ?: return@launch
-            }
+            try {
+                // Reuse already downloaded and verified APK if user tapped again
+                val existing = lastDownloadedApk
+                val apkFile = if (existing != null && existing.exists() && verifySha256(existing, info.sha256)) {
+                    existing
+                } else {
+                    downloadApk(appCtx, repo, safeApkName, info, isRu) ?: return@launch
+                }
 
-            lastDownloadedApk = apkFile
+                lastDownloadedApk = apkFile
 
-            if (useRootSilentInstall) {
-                val rootOk = tryRootSilentInstall(apkFile, isRu)
-                if (!rootOk) {
-                    _uiState.update {
-                        it.copy(
-                            isInstallingRoot = false,
-                            statusMessage = if (isRu) {
-                                "Root недоступен — открываем обычный установщик..."
-                            } else {
-                                "Root unavailable — opening standard installer..."
-                            }
-                        )
+                if (useRootSilentInstall) {
+                    val rootOk = tryRootSilentInstall(appCtx, apkFile, isRu)
+                    if (!rootOk) {
+                        _uiState.update {
+                            it.copy(
+                                isInstallingRoot = false,
+                                statusMessage = if (isRu) {
+                                    "Root-установка не завершилась — открываем обычный установщик..."
+                                } else {
+                                    "Root install did not complete — opening standard installer..."
+                                }
+                            )
+                        }
+                        withContext(Dispatchers.Main) {
+                            launchStandardInstaller(appCtx, apkFile)
+                        }
                     }
+                } else {
                     withContext(Dispatchers.Main) {
-                        launchStandardInstaller(context, apkFile)
+                        launchStandardInstaller(appCtx, apkFile)
                     }
                 }
-            } else {
-                withContext(Dispatchers.Main) {
-                    launchStandardInstaller(context, apkFile)
-                }
+            } finally {
+                updateBusy.set(false)
             }
         }
     }
@@ -315,6 +334,7 @@ object AppUpdateManager {
             }
         } catch (ce: CancellationException) {
             partFile.delete()
+            _uiState.update { it.copy(isDownloading = false) }
             throw ce
         } catch (t: Throwable) {
             partFile.delete()
@@ -334,73 +354,102 @@ object AppUpdateManager {
         }
     }
 
-    private suspend fun tryRootSilentInstall(apkFile: File, isRu: Boolean): Boolean =
-        withContext(Dispatchers.IO) {
-            _uiState.update {
-                it.copy(
-                    isInstallingRoot = true,
-                    errorMessage = "",
-                    statusMessage = if (isRu) {
-                        "Тихая установка через Root (приложение перезапустится само)..."
-                    } else {
-                        "Installing silently via Root (app will relaunch automatically)..."
-                    }
-                )
-            }
-            try {
-                // 1. Copy APK to /data/local/tmp via su stdin (avoids scoped-storage/SELinux path issues)
-                val copyProc = ProcessBuilder(
-                    "su",
-                    "-c",
-                    "cat > /data/local/tmp/cuesync_update.apk && chmod 644 /data/local/tmp/cuesync_update.apk"
-                ).redirectErrorStream(true).start()
+    private suspend fun tryRootSilentInstall(
+        appCtx: Context,
+        apkFile: File,
+        isRu: Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        _uiState.update {
+            it.copy(
+                isInstallingRoot = true,
+                errorMessage = "",
+                statusMessage = if (isRu) {
+                    "Тихая установка через Root (приложение перезапустится само)..."
+                } else {
+                    "Installing silently via Root (app will relaunch automatically)..."
+                }
+            )
+        }
 
+        var copyProc: Process? = null
+        try {
+            copyProc = ProcessBuilder(
+                "su",
+                "-c",
+                "cat > /data/local/tmp/cuesync_update.apk && chmod 644 /data/local/tmp/cuesync_update.apk"
+            ).redirectErrorStream(true).start()
+
+            val proc = copyProc
+            // Drain stdout/stderr so su never blocks on full pipe buffer
+            val drainJob = launch {
+                runCatching { proc.inputStream.bufferedReader().readText() }
+            }
+
+            val copyFinished = withTimeoutOrNull(15_000L) {
                 apkFile.inputStream().use { input ->
-                    copyProc.outputStream.use { out ->
+                    proc.outputStream.use { out ->
                         input.copyTo(out)
                     }
                 }
-                val copyCode = copyProc.waitFor()
-                if (copyCode != 0) {
-                    AppLogger.w("Update", "Root copy failed (exit=$copyCode)")
-                    return@withContext false
-                }
+                proc.waitFor(15, TimeUnit.SECONDS)
+            } == true
 
-                // 2. Run detached pm install + auto-relaunch so self-update survives process termination
-                val installCmd =
-                    "(sleep 1; if pm install -r /data/local/tmp/cuesync_update.apk; then " +
-                        "rm -f /data/local/tmp/cuesync_update.apk; " +
-                        "am start -n org.cuesync.app/.MainActivity; " +
-                        "else rm -f /data/local/tmp/cuesync_update.apk; fi) </dev/null >/dev/null 2>&1 &"
-
-                val execProc = ProcessBuilder("su", "-c", installCmd).start()
-                execProc.waitFor(5, TimeUnit.SECONDS)
-                AppLogger.i("Update", "Triggered detached Root pm install.")
-                true
-            } catch (t: Throwable) {
-                AppLogger.w("Update", "Root silent install failed: ${t.message}")
-                false
+            drainJob.cancel()
+            if (!copyFinished || proc.exitValue() != 0) {
+                runCatching { proc.destroyForcibly() }
+                AppLogger.w("Update", "Root copy failed or timed out")
+                return@withContext false
             }
-        }
 
-    private fun launchStandardInstaller(context: Context, apkFile: File) {
+            val pkg = appCtx.packageName
+            val installCmd =
+                "(sleep 1; if pm install -r /data/local/tmp/cuesync_update.apk; then " +
+                    "rm -f /data/local/tmp/cuesync_update.apk; " +
+                    "am start -n $pkg/.MainActivity; " +
+                    "else rm -f /data/local/tmp/cuesync_update.apk; fi) </dev/null >/dev/null 2>&1 &"
+
+            val execProc = ProcessBuilder("su", "-c", installCmd).redirectErrorStream(true).start()
+            val execOk = execProc.waitFor(5, TimeUnit.SECONDS) && execProc.exitValue() == 0
+            if (!execOk) {
+                runCatching { execProc.destroyForcibly() }
+                AppLogger.w("Update", "Root pm install trigger failed")
+                return@withContext false
+            }
+
+            AppLogger.i("Update", "Triggered detached Root pm install.")
+            // If pm install succeeds, Android terminates this process and relaunches the new version.
+            // If we are still alive after 15s, pm install failed (e.g. signature mismatch / no space).
+            delay(15_000L)
+            AppLogger.w("Update", "Root silent install did not restart app within 15s; falling back.")
+            false
+        } catch (ce: CancellationException) {
+            runCatching { copyProc?.destroyForcibly() }
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { copyProc?.destroyForcibly() }
+            AppLogger.w("Update", "Root silent install failed: ${t.message}")
+            false
+        }
+    }
+
+    private fun launchStandardInstaller(appCtx: Context, apkFile: File) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
+            !appCtx.packageManager.canRequestPackageInstalls()
         ) {
             _uiState.update { it.copy(awaitingUnknownSourcesPermission = true) }
             val settingsIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}")
+                Uri.parse("package:${appCtx.packageName}")
             ).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            runCatching { context.startActivity(settingsIntent) }
+            runCatching { appCtx.startActivity(settingsIntent) }
             return
         }
 
         val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
+            appCtx,
+            "${appCtx.packageName}.fileprovider",
             apkFile
         )
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -409,7 +458,7 @@ object AppUpdateManager {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching {
-            context.startActivity(installIntent)
+            appCtx.startActivity(installIntent)
         }.onFailure { err ->
             AppLogger.e("Update", "Failed to open APK installer", err)
             _uiState.update { it.copy(errorMessage = "Installer error: ${err.message}") }
@@ -431,6 +480,15 @@ object AppUpdateManager {
             val hex = digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
             hex.equals(expectedHex.trim(), ignoreCase = true)
         }.getOrDefault(false)
+    }
+
+    private fun cleanupPartialFiles(appCtx: Context) {
+        runCatching {
+            val dir = File(appCtx.cacheDir, "updates")
+            if (dir.exists()) {
+                dir.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
+            }
+        }
     }
 
     private fun cleanupOldApks(appCtx: Context) {
