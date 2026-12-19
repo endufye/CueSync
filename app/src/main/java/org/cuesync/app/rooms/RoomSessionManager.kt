@@ -39,6 +39,7 @@ import org.cuesync.app.engine.ScenarioRepository
 import org.cuesync.app.engine.ScenarioTrigger
 import org.cuesync.app.engine.TriggerType
 import java.io.File
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -406,7 +407,10 @@ object RoomSessionManager {
                 )
             }
         }
-        RoomSessionService.startOrUpdate(appCtx)
+
+        // Note: Do NOT start RoomSessionService during initial CONNECTING.
+        // Fast network/DNS errors (<50ms) would stop it before onStartCommand runs.
+        // FGS starts only once ROOM_CREATED / ROOM_JOINED confirms an active session.
 
         val request = try {
             Request.Builder().url(relayUrl).build()
@@ -473,7 +477,12 @@ object RoomSessionManager {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 AppLogger.w("Room", "WebSocket error: ${t.message}")
-                handleSocketDrop(appCtx, myToken, t.message ?: "Connection failed")
+                val readable = if (t is UnknownHostException) {
+                    "DNS error: cannot resolve relay host (check internet / DNS / VPN)"
+                } else {
+                    t.message ?: "Connection failed"
+                }
+                handleSocketDrop(appCtx, myToken, readable)
             }
         })
 
@@ -541,7 +550,7 @@ object RoomSessionManager {
                         lastStatus = "Room $code ready"
                     )
                 }
-                RoomSessionService.updateNotificationIfRunning(appCtx)
+                RoomSessionService.startOrUpdate(appCtx)
                 AppLogger.i("Room", "Created room $code as Host")
                 startNtpSyncLoop(myToken)
             }
@@ -561,7 +570,7 @@ object RoomSessionManager {
                         lastStatus = if (joinedAsHost) "Rejoined room $code" else "Joined room $code"
                     )
                 }
-                RoomSessionService.updateNotificationIfRunning(appCtx)
+                RoomSessionService.startOrUpdate(appCtx)
                 AppLogger.i("Room", "Joined room $code (role=${env.role})")
                 startNtpSyncLoop(myToken)
                 if (!joinedAsHost) {
