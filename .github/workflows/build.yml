@@ -15,6 +15,8 @@ jobs:
   build-android:
     name: Build Android Release APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -69,12 +71,29 @@ jobs:
           fi
           ls -lh dist/
 
-      - name: Upload Android APK
+      - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: cuesync-android-apk
           path: dist/*.apk
           retention-days: 14
+
+      - name: Publish APK to GitHub Releases (Latest Build)
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Build
+          body: |
+            Автоматическая сборка из ветки `main`. Скачивайте `.apk` напрямую из Assets ниже (без архива).
+          files: dist/*.apk
+
+      - name: Publish Versioned Release (Tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*.apk
 
   build-relay:
     name: Build Go Relay (linux/amd64 & arm64)
