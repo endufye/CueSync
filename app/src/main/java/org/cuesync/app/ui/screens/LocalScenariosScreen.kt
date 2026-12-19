@@ -1289,4 +1289,919 @@ private fun ScenarioEditorDialog(
                                         colors = cueTextFieldColors()
                                     )
                                     Spacer(Modifier.height(8.dp))
-                                    OutlinedText
+                                    OutlinedTextField(
+                                        value = cooldownText,
+                                        onValueChange = { cooldownText = it.filter(Char::isDigit).take(5) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        label = { Text(tr(isRu, "Cooldown (sec)", "Пауза между срабатываниями (сек)")) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = cueTextFieldColors()
+                                    )
+                                }
+
+                                TriggerType.SCREEN_UNLOCK, TriggerType.CHARGING, TriggerType.SHAKE -> {
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedTextField(
+                                        value = cooldownText,
+                                        onValueChange = { cooldownText = it.filter(Char::isDigit).take(5) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        label = { Text(tr(isRu, "Cooldown (sec)", "Пауза между срабатываниями (сек)")) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = cueTextFieldColors()
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = tr(
+                                            isRu,
+                                            "Enable Trigger Monitor on the Scenarios screen when you want this trigger active.",
+                                            "Включите «Монитор триггеров» на экране Сценариев, когда хотите, чтобы этот триггер слушал события."
+                                        ),
+                                        color = CueColors.TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+
+                                TriggerType.MANUAL -> Unit
+                            }
+                        }
+                    }
+
+                    // Post-Scenario Action
+                    item {
+                        val isRootSelected = postAction == PostScenarioAction.ROOT_SHUTDOWN ||
+                            postAction == PostScenarioAction.ROOT_REBOOT
+                        NeonCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            borderColor = if (isRootSelected) CueColors.NeonRed.copy(alpha = 0.65f) else CueColors.BorderSubtle
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = null,
+                                    tint = if (isRootSelected) CueColors.NeonRed else CueColors.NeonCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = tr(isRu, "After Completion (Final Action)", "После завершения (Финал)"),
+                                    color = CueColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            Spacer(Modifier.height(8.dp))
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(PostScenarioAction.entries) { candidate ->
+                                    FilterChip(
+                                        selected = postAction == candidate,
+                                        onClick = { postAction = candidate },
+                                        label = { Text(postActionName(candidate, isRu), fontSize = 12.sp) },
+                                        colors = if (candidate == PostScenarioAction.ROOT_SHUTDOWN || candidate == PostScenarioAction.ROOT_REBOOT) {
+                                            FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = CueColors.NeonRed.copy(alpha = 0.22f),
+                                                selectedLabelColor = CueColors.NeonRed,
+                                                labelColor = CueColors.TextSecondary
+                                            )
+                                        } else {
+                                            cueChipColors()
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (postAction == PostScenarioAction.FAKE_SHUTDOWN || postAction == PostScenarioAction.FAKE_REBOOT) {
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = postDurationSec,
+                                    onValueChange = { postDurationSec = it.filter(Char::isDigit).take(3) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    label = { Text(tr(isRu, "Blackout / Boot screen duration (sec)", "Длительность чёрного экрана (сек)")) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = cueTextFieldColors()
+                                )
+                            }
+
+                            if (isRootSelected) {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = tr(
+                                        isRu,
+                                        "Optional Root-only power off/reboot (Magisk/KernelSU/APatch). Waits 3s before running so STOP ALL can abort. Works over BT & Rooms only if the target phone also enables this switch.",
+                                        "Опционально для устройств с Root (Magisk/KernelSU/APatch). Даёт 3 секунды на отмену через «СТОП ВСЁ». По BT и в Комнатах сработает только если на целевом телефоне тоже включён этот тумблер."
+                                    ),
+                                    color = CueColors.NeonAmber,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                ToggleRow(
+                                    label = tr(isRu, "Allow Root shutdown/reboot on this phone", "Разрешить Root-выключение на этом телефоне"),
+                                    checked = rootPowerAllowed,
+                                    onCheckedChange = { PostActionRunner.setRootPowerAllowed(context, it) }
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val ok = PostActionRunner.checkRootAccess()
+                                            val msg = if (ok) {
+                                                tr(isRu, "Root access confirmed (uid=0)", "Root-доступ подтверждён (uid=0)")
+                                            } else {
+                                                tr(isRu, "No Root access (su denied or missing)", "Root не найден или доступ отклонён")
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, CueColors.NeonRed.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.NeonRed)
+                                ) {
+                                    Text(tr(isRu, "Test Root Access (su)", "Проверить Root-доступ (su)"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+
+                    // Actions Header + Add Button
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = tr(isRu, "Actions (${actions.size})", "Действия (${actions.size})"),
+                                color = CueColors.TextPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Button(
+                                onClick = {
+                                    editingActionIndex = null
+                                    editingActionDraft = CueAction(type = ActionType.SOUND)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CueColors.NeonViolet,
+                                    contentColor = CueColors.TextPrimary
+                                )
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(tr(isRu, "Add Action", "Добавить"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
+                    if (actions.isEmpty()) {
+                        item {
+                            NeonCard(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = tr(
+                                        isRu,
+                                        "Tap \"Add Action\" to add Volume, Sound, TTS, Overlay, Torch, Vibrate, Fake Notification, or Delay.",
+                                        "Нажмите «Добавить», чтобы выбрать громкость, звук, TTS, оверлей, фонарик, вибро, уведомление или задержку."
+                                    ),
+                                    color = CueColors.TextSecondary,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(actions, key = { _, a -> a.id }) { index, act ->
+                            NeonCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = 12.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${index + 1}. ${actionTitle(act.type, isRu)}",
+                                            color = CueColors.NeonCyan,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = describeAction(act, isRu),
+                                            color = CueColors.TextSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    Row {
+                                        IconButton(onClick = {
+                                            editingActionIndex = index
+                                            editingActionDraft = act
+                                        }) {
+                                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = CueColors.TextSecondary)
+                                        }
+                                        IconButton(onClick = {
+                                            actions = actions.toMutableList().also { it.removeAt(index) }
+                                        }) {
+                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = CueColors.NeonRed)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    editingActionDraft?.let { draft ->
+        ActionEditorDialog(
+            initial = draft,
+            isRu = isRu,
+            onDismiss = {
+                editingActionDraft = null
+                editingActionIndex = null
+            },
+            onSave = { updated ->
+                val list = actions.toMutableList()
+                val idx = editingActionIndex
+                if (idx != null && idx in list.indices) {
+                    list[idx] = updated
+                } else {
+                    list.add(updated)
+                }
+                actions = list
+                editingActionDraft = null
+                editingActionIndex = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun ActionEditorDialog(
+    initial: CueAction,
+    isRu: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (CueAction) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var type by remember(initial.id) { mutableStateOf(initial.type) }
+    var delayBeforeSec by remember(initial.id) { mutableStateOf((initial.delayBeforeMs / 1000.0).toString().removeSuffix(".0")) }
+    var stream by remember(initial.id) { mutableStateOf(initial.stream) }
+    var levelPercent by remember(initial.id) { mutableFloatStateOf(initial.levelPercent.toFloat()) }
+    var autoRestore by remember(initial.id) { mutableStateOf(initial.autoRestoreVolume) }
+
+    var builtInSound by remember(initial.id) { mutableStateOf(initial.builtInSound ?: BuiltInSoundId.ALARM_SIREN) }
+    var mediaFileName by remember(initial.id) { mutableStateOf(initial.mediaFileName) }
+    var isImportingMedia by remember(initial.id) { mutableStateOf(false) }
+    var loop by remember(initial.id) { mutableStateOf(initial.loop) }
+    var durationSec by remember(initial.id) { mutableStateOf((initial.durationMs / 1000.0).toString().removeSuffix(".0")) }
+    var fadeInSec by remember(initial.id) { mutableStateOf((initial.fadeInMs / 1000.0).toString().removeSuffix(".0")) }
+
+    var ttsText by remember(initial.id) { mutableStateOf(initial.text) }
+    var speechRate by remember(initial.id) { mutableFloatStateOf(initial.speechRate) }
+    var pitch by remember(initial.id) { mutableFloatStateOf(initial.pitch) }
+
+    var overlayMode by remember(initial.id) { mutableStateOf(initial.overlayMode) }
+    var title by remember(initial.id) { mutableStateOf(initial.title) }
+    var body by remember(initial.id) { mutableStateOf(initial.body) }
+    var changeBrightness by remember(initial.id) { mutableStateOf(initial.brightnessPercent >= 0) }
+    var brightness by remember(initial.id) { mutableFloatStateOf((if (initial.brightnessPercent >= 0) initial.brightnessPercent else 85).toFloat()) }
+    var closeDoubleTap by remember(initial.id) { mutableStateOf(initial.closeOnDoubleTap) }
+    var playNotifSound by remember(initial.id) { mutableStateOf(initial.playNotificationSound) }
+
+    var torchPattern by remember(initial.id) { mutableStateOf(initial.torchPattern) }
+    var strobeHz by remember(initial.id) { mutableFloatStateOf(initial.strobeHz) }
+    var vibratePreset by remember(initial.id) { mutableStateOf(initial.vibratePreset) }
+
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isImportingMedia = true
+            val res = withContext(Dispatchers.IO) {
+                ScenarioRepository.importMediaUri(context, uri, "audio")
+            }
+            isImportingMedia = false
+            when (res) {
+                is MediaImportResult.Success -> {
+                    mediaFileName = res.fileName
+                    Toast.makeText(context, tr(isRu, "Audio imported", "Аудио импортировано"), Toast.LENGTH_SHORT).show()
+                }
+                is MediaImportResult.TooLarge -> {
+                    Toast.makeText(context, tr(isRu, "File exceeds 1.5 MB limit", "Файл больше лимита 1.5 МБ"), Toast.LENGTH_LONG).show()
+                }
+                is MediaImportResult.Error -> {
+                    Toast.makeText(context, res.reason, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isImportingMedia = true
+            val res = withContext(Dispatchers.IO) {
+                ScenarioRepository.importMediaUri(context, uri, "img")
+            }
+            isImportingMedia = false
+            when (res) {
+                is MediaImportResult.Success -> {
+                    mediaFileName = res.fileName
+                    Toast.makeText(context, tr(isRu, "Image/GIF imported", "Картинка/GIF импортированы"), Toast.LENGTH_SHORT).show()
+                }
+                is MediaImportResult.TooLarge -> {
+                    Toast.makeText(context, tr(isRu, "File exceeds 1.5 MB limit", "Файл больше лимита 1.5 МБ"), Toast.LENGTH_LONG).show()
+                }
+                is MediaImportResult.Error -> {
+                    Toast.makeText(context, res.reason, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = CueColors.SurfaceDark,
+            border = BorderStroke(1.dp, CueColors.NeonCyan.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = tr(isRu, "Configure Action", "Настройка действия"),
+                        color = CueColors.TextPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = null, tint = CueColors.TextSecondary)
+                    }
+                }
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(ActionType.entries) { candidate ->
+                        FilterChip(
+                            selected = type == candidate,
+                            onClick = {
+                                if (type != candidate) {
+                                    // Avoid carrying an audio file into IMAGE overlay or vice versa
+                                    mediaFileName = null
+                                    type = candidate
+                                }
+                            },
+                            label = { Text(actionTitle(candidate, isRu), fontSize = 12.sp) },
+                            colors = cueChipColors()
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = delayBeforeSec,
+                    onValueChange = { delayBeforeSec = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text(tr(isRu, "Delay before start (sec)", "Задержка перед стартом (сек)")) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = cueTextFieldColors()
+                )
+
+                when (type) {
+                    ActionType.VOLUME -> {
+                        StreamSelectorRow(stream, isRu) { stream = it }
+                        Text(
+                            text = "${tr(isRu, "Target volume", "Громкость")}: ${levelPercent.roundToInt()}%",
+                            color = CueColors.TextPrimary,
+                            fontSize = 13.sp
+                        )
+                        Slider(
+                            value = levelPercent,
+                            onValueChange = { levelPercent = it },
+                            valueRange = 0f..100f
+                        )
+                        ToggleRow(
+                            label = tr(isRu, "Auto-restore original volume", "Автовозврат исходной громкости"),
+                            checked = autoRestore,
+                            onCheckedChange = { autoRestore = it }
+                        )
+                    }
+
+                    ActionType.SOUND -> {
+                        StreamSelectorRow(stream, isRu) { stream = it }
+                        Text(
+                            text = tr(isRu, "Built-in sound (0 bytes transfer)", "Встроенный звук (0 байт трафика)"),
+                            color = CueColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(BuiltInSoundId.entries) { sid ->
+                                FilterChip(
+                                    selected = mediaFileName == null && builtInSound == sid,
+                                    onClick = {
+                                        mediaFileName = null
+                                        builtInSound = sid
+                                    },
+                                    label = { Text(sid.name.replace('_', ' '), fontSize = 11.sp) },
+                                    colors = cueChipColors()
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { audioPicker.launch(arrayOf("audio/*")) },
+                            enabled = !isImportingMedia,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, CueColors.NeonCyan.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.NeonCyan)
+                        ) {
+                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isImportingMedia) {
+                                    tr(isRu, "Importing...", "Импорт...")
+                                } else {
+                                    mediaFileName ?: tr(isRu, "Pick custom MP3/OGG (<= 1.5 MB)", "Выбрать MP3/OGG (до 1.5 МБ)")
+                                },
+                                fontSize = 13.sp
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = durationSec,
+                                onValueChange = { durationSec = it },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                label = { Text(tr(isRu, "Duration (s)", "Длительность (с)")) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = cueTextFieldColors()
+                            )
+                            OutlinedTextField(
+                                value = fadeInSec,
+                                onValueChange = { fadeInSec = it },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                label = { Text(tr(isRu, "Fade-in (s)", "Нарастание (с)")) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = cueTextFieldColors()
+                            )
+                        }
+                        ToggleRow(
+                            label = tr(isRu, "Loop audio", "Зациклить звук"),
+                            checked = loop,
+                            onCheckedChange = { loop = it }
+                        )
+                    }
+
+                    ActionType.TTS -> {
+                        StreamSelectorRow(stream, isRu) { stream = it }
+                        OutlinedTextField(
+                            value = ttsText,
+                            onValueChange = { ttsText = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(tr(isRu, "Text to speak", "Текст для озвучки")) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = cueTextFieldColors()
+                        )
+                        Text(
+                            text = "${tr(isRu, "Speech rate", "Скорость")}: ${"%.2f".format(Locale.US, speechRate)}x",
+                            color = CueColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                        Slider(value = speechRate, onValueChange = { speechRate = it }, valueRange = 0.5f..2.0f)
+                        Text(
+                            text = "${tr(isRu, "Pitch", "Тон")}: ${"%.2f".format(Locale.US, pitch)}x",
+                            color = CueColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                        Slider(value = pitch, onValueChange = { pitch = it }, valueRange = 0.5f..2.0f)
+                    }
+
+                    ActionType.OVERLAY -> {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(OverlayMode.entries) { om ->
+                                FilterChip(
+                                    selected = overlayMode == om,
+                                    onClick = { overlayMode = om },
+                                    label = { Text(om.name.replace('_', ' '), fontSize = 11.sp) },
+                                    colors = cueChipColors()
+                                )
+                            }
+                        }
+
+                        if (overlayMode == OverlayMode.IMAGE) {
+                            OutlinedButton(
+                                onClick = { imagePicker.launch(arrayOf("image/*")) },
+                                enabled = !isImportingMedia,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, CueColors.NeonCyan.copy(alpha = 0.6f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.NeonCyan)
+                            ) {
+                                Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (isImportingMedia) {
+                                        tr(isRu, "Importing...", "Импорт...")
+                                    } else {
+                                        mediaFileName ?: tr(isRu, "Pick Image / GIF (<= 1.5 MB)", "Выбрать картинку / GIF (до 1.5 МБ)")
+                                    },
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text(tr(isRu, "Title / Caption", "Заголовок")) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = cueTextFieldColors()
+                        )
+                        OutlinedTextField(
+                            value = body,
+                            onValueChange = { body = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(tr(isRu, "Subtitle / Message", "Подзаголовок / текст")) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = cueTextFieldColors()
+                        )
+                        OutlinedTextField(
+                            value = durationSec,
+                            onValueChange = { durationSec = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text(tr(isRu, "Duration (sec)", "Длительность (сек)")) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = cueTextFieldColors()
+                        )
+                        ToggleRow(
+                            label = tr(isRu, "Override screen brightness", "Задать временную яркость"),
+                            checked = changeBrightness,
+                            onCheckedChange = { changeBrightness = it }
+                        )
+                        if (changeBrightness) {
+                            Text(
+                                text = "${tr(isRu, "Brightness", "Яркость")}: ${brightness.roundToInt()}%",
+                                color = CueColors.TextSecondary,
+                                fontSize = 12.sp
+                            )
+                            Slider(value = brightness, onValueChange = { brightness = it }, valueRange = 5f..100f)
+                        }
+                        ToggleRow(
+                            label = tr(isRu, "Allow double-tap to close", "Закрытие двойным тапом"),
+                            checked = closeDoubleTap,
+                            onCheckedChange = { closeDoubleTap = it }
+                        )
+                    }
+
+                    ActionType.TORCH -> {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(TorchPattern.entries) { tp ->
+                                FilterChip(
+                                    selected = torchPattern == tp,
+                                    onClick = { torchPattern = tp },
+                                    label = { Text(tp.name, fontSize = 12.sp) },
+                                    colors = cueChipColors()
+                                )
+                            }
+                        }
+                        if (torchPattern == TorchPattern.STROBE) {
+                            Text(
+                                text = "${tr(isRu, "Strobe frequency", "Частота стробоскопа")}: ${"%.1f".format(Locale.US, strobeHz)} Hz",
+                                color = CueColors.TextSecondary,
+                                fontSize = 12.sp
+                            )
+                            Slider(value = strobeHz, onValueChange = { strobeHz = it }, valueRange = 1f..12f)
+                        }
+                        OutlinedTextField(
+                            value = durationSec,
+                            onValueChange = { durationSec = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text(tr(isRu, "Duration (sec)", "Длительность (сек)")) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = cueTextFieldColors()
+                        )
+                    }
+
+                    ActionType.VIBRATE -> {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(listOf(VibratePreset.PULSE, VibratePreset.HEARTBEAT, VibratePreset.SOS, VibratePreset.CONTINUOUS)) { vp ->
+                                FilterChip(
+                                    selected = vibratePreset == vp,
+                                    onClick = { vibratePreset = vp },
+                                    label = { Text(vp.name, fontSize = 12.sp) },
+                                    colors = cueChipColors()
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = durationSec,
+                            onValueChange = { durationSec = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text(tr(isRu, "Duration (sec)", "Длительность (сек)")) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = cueTextFieldColors()
+                        )
+                    }
+
+                    ActionType.FAKE_NOTIFICATION -> {
+                        OutlinedTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text(tr(isRu, "Notification title", "Заголовок уведомления")) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = cueTextFieldColors()
+                        )
+                        OutlinedTextField(
+                            value = body,
+                            onValueChange = { body = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(tr(isRu, "Notification text", "Текст уведомления")) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = cueTextFieldColors()
+                        )
+                        ToggleRow(
+                            label = tr(isRu, "Play notification sound", "Со звуком уведомления"),
+                            checked = playNotifSound,
+                            onCheckedChange = { playNotifSound = it }
+                        )
+                    }
+
+                    ActionType.DELAY -> {
+                        OutlinedTextField(
+                            value = durationSec,
+                            onValueChange = { durationSec = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text(tr(isRu, "Wait duration (sec)", "Пауза (сек)")) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = cueTextFieldColors()
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
+
+                Button(
+                    onClick = {
+                        val delayMs = ((delayBeforeSec.replace(',', '.').toDoubleOrNull() ?: 0.0) * 1000.0)
+                            .toLong().coerceAtLeast(0L)
+                        val durMs = ((durationSec.replace(',', '.').toDoubleOrNull() ?: 3.0) * 1000.0)
+                            .toLong().coerceAtLeast(200L)
+                        val fadeMs = ((fadeInSec.replace(',', '.').toDoubleOrNull() ?: 0.0) * 1000.0)
+                            .toLong().coerceAtLeast(0L)
+
+                        val effectiveMedia = when {
+                            type == ActionType.SOUND -> mediaFileName
+                            type == ActionType.OVERLAY && overlayMode == OverlayMode.IMAGE -> mediaFileName
+                            else -> null
+                        }
+
+                        onSave(
+                            initial.copy(
+                                type = type,
+                                delayBeforeMs = delayMs,
+                                stream = stream,
+                                levelPercent = levelPercent.roundToInt(),
+                                autoRestoreVolume = autoRestore,
+                                builtInSound = if (type == ActionType.SOUND && effectiveMedia == null) builtInSound else null,
+                                mediaFileName = effectiveMedia,
+                                loop = loop,
+                                durationMs = durMs,
+                                fadeInMs = fadeMs,
+                                text = ttsText,
+                                speechRate = speechRate,
+                                pitch = pitch,
+                                overlayMode = overlayMode,
+                                title = title,
+                                body = body,
+                                brightnessPercent = if (changeBrightness) brightness.roundToInt() else -1,
+                                closeOnDoubleTap = closeDoubleTap,
+                                playNotificationSound = playNotifSound,
+                                torchPattern = torchPattern,
+                                strobeHz = strobeHz,
+                                vibratePreset = vibratePreset
+                            )
+                        )
+                    },
+                    enabled = !isImportingMedia,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CueColors.NeonCyan,
+                        contentColor = CueColors.BgObsidian
+                    )
+                ) {
+                    Text(tr(isRu, "Apply Action", "Применить действие"), fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamSelectorRow(
+    selected: AudioStreamType,
+    isRu: Boolean,
+    onSelect: (AudioStreamType) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = tr(isRu, "Audio channel (ALARM pierces silent mode)", "Канал (ALARM пробивает беззвучный)"),
+            color = CueColors.TextSecondary,
+            fontSize = 12.sp
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(AudioStreamType.entries) { st ->
+                FilterChip(
+                    selected = selected == st,
+                    onClick = { onSelect(st) },
+                    label = { Text(st.name, fontSize = 11.sp) },
+                    colors = cueChipColors()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = CueColors.TextPrimary,
+            fontSize = 13.sp,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = CueColors.BgObsidian,
+                checkedTrackColor = CueColors.NeonCyan
+            )
+        )
+    }
+}
+
+@Composable
+private fun cueChipColors() = FilterChipDefaults.filterChipColors(
+    selectedContainerColor = CueColors.NeonCyan.copy(alpha = 0.2f),
+    selectedLabelColor = CueColors.NeonCyan,
+    labelColor = CueColors.TextSecondary
+)
+
+@Composable
+private fun cueTextFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = CueColors.NeonCyan,
+    unfocusedBorderColor = CueColors.BorderSubtle,
+    focusedLabelColor = CueColors.NeonCyan,
+    unfocusedLabelColor = CueColors.TextSecondary,
+    focusedTextColor = CueColors.TextPrimary,
+    unfocusedTextColor = CueColors.TextPrimary,
+    cursorColor = CueColors.NeonCyan
+)
+
+private fun triggerTypeName(type: TriggerType, isRu: Boolean): String = when (type) {
+    TriggerType.MANUAL -> tr(isRu, "Manual", "Вручную")
+    TriggerType.COUNTDOWN_SECONDS -> tr(isRu, "Countdown", "Таймер (сек)")
+    TriggerType.EXACT_TIME -> tr(isRu, "Exact Time", "Точное время")
+    TriggerType.NOTIFICATION -> tr(isRu, "Notification", "Уведомление")
+    TriggerType.SCREEN_UNLOCK -> tr(isRu, "Unlock", "Разблокировка")
+    TriggerType.CHARGING -> tr(isRu, "Charging", "Зарядка")
+    TriggerType.SHAKE -> tr(isRu, "Shake", "Встряхивание")
+}
+
+private fun postActionName(action: PostScenarioAction, isRu: Boolean): String = when (action) {
+    PostScenarioAction.NONE -> tr(isRu, "None", "Нет")
+    PostScenarioAction.GO_HOME -> tr(isRu, "Home Screen", "На рабочий стол")
+    PostScenarioAction.FAKE_SHUTDOWN -> tr(isRu, "Fake Power Off", "Фейк-выключение")
+    PostScenarioAction.FAKE_REBOOT -> tr(isRu, "Fake Reboot", "Фейк-перезагрузка")
+    PostScenarioAction.ROOT_SHUTDOWN -> tr(isRu, "Root: Power Off", "Root: Выключить")
+    PostScenarioAction.ROOT_REBOOT -> tr(isRu, "Root: Reboot", "Root: Перезагрузить")
+}
+
+private fun postActionBadge(action: PostScenarioAction, isRu: Boolean): String = when (action) {
+    PostScenarioAction.NONE -> ""
+    PostScenarioAction.GO_HOME -> tr(isRu, "HOME", "ДОМОЙ")
+    PostScenarioAction.FAKE_SHUTDOWN -> tr(isRu, "BLACKOUT", "ФЕЙК-ВЫКЛ")
+    PostScenarioAction.FAKE_REBOOT -> tr(isRu, "REBOOT UI", "ФЕЙК-РЕБУТ")
+    PostScenarioAction.ROOT_SHUTDOWN -> tr(isRu, "ROOT OFF", "ROOT ВЫКЛ")
+    PostScenarioAction.ROOT_REBOOT -> tr(isRu, "ROOT REBOOT", "ROOT РЕБУТ")
+}
+
+private fun triggerLabel(trigger: ScenarioTrigger, isRu: Boolean): String = when (trigger.type) {
+    TriggerType.MANUAL -> tr(isRu, "Manual", "Вручную")
+    TriggerType.COUNTDOWN_SECONDS -> tr(isRu, "Timer ${trigger.countdownSeconds}s", "Таймер ${trigger.countdownSeconds}с")
+    TriggerType.EXACT_TIME -> "%02d:%02d".format(Locale.US, trigger.hour, trigger.minute)
+    TriggerType.NOTIFICATION -> tr(isRu, "Notification", "Уведомление")
+    TriggerType.SCREEN_UNLOCK -> tr(isRu, "Unlock", "Разблокировка")
+    TriggerType.CHARGING -> tr(isRu, "Charging", "Зарядка")
+    TriggerType.SHAKE -> tr(isRu, "Shake", "Встряхивание")
+}
+
+private fun triggerDetailsText(trigger: ScenarioTrigger, isRu: Boolean): String {
+    val parts = mutableListOf<String>()
+    if (trigger.type == TriggerType.NOTIFICATION) {
+        if (trigger.packageFilter.isNotBlank()) {
+            parts.add("${tr(isRu, "pkg", "пакет")}: ${trigger.packageFilter}")
+        }
+        if (trigger.keywordFilter.isNotBlank()) {
+            parts.add("${tr(isRu, "word", "слово")}: \"${trigger.keywordFilter}\"")
+        }
+        if (parts.isEmpty()) {
+            parts.add(tr(isRu, "Any app notification", "Любое уведомление"))
+        }
+    }
+    parts.add("cooldown: ${trigger.cooldownSeconds}s")
+    return parts.joinToString(" • ")
+}
+
+private fun actionTitle(type: ActionType, isRu: Boolean): String = when (type) {
+    ActionType.VOLUME -> tr(isRu, "Volume", "Громкость")
+    ActionType.SOUND -> tr(isRu, "Sound", "Звук")
+    ActionType.TTS -> tr(isRu, "Voice (TTS)", "Голос (TTS)")
+    ActionType.OVERLAY -> tr(isRu, "Overlay", "Оверлей")
+    ActionType.TORCH -> tr(isRu, "Torch", "Фонарик")
+    ActionType.VIBRATE -> tr(isRu, "Vibrate", "Вибрация")
+    ActionType.FAKE_NOTIFICATION -> tr(isRu, "Fake Notif", "Фейк-уведомл.")
+    ActionType.DELAY -> tr(isRu, "Delay", "Пауза")
+}
+
+private fun shortActionBadge(action: CueAction, isRu: Boolean): String = when (action.type) {
+    ActionType.VOLUME -> "VOL ${action.stream.name} ${action.levelPercent}%"
+    ActionType.SOUND -> action.mediaFileName?.let { "MP3" } ?: (action.builtInSound?.name ?: "SOUND")
+    ActionType.TTS -> "TTS"
+    ActionType.OVERLAY -> "OVERLAY ${action.overlayMode.name}"
+    ActionType.TORCH -> "TORCH ${action.torchPattern.name}"
+    ActionType.VIBRATE -> "VIB ${action.vibratePreset.name}"
+    ActionType.FAKE_NOTIFICATION -> tr(isRu, "NOTIF", "УВЕД.")
+    ActionType.DELAY -> "${action.durationMs / 1000}s"
+}
+
+private fun describeAction(action: CueAction, isRu: Boolean): String {
+    val pre = if (action.delayBeforeMs > 0L) "+${action.delayBeforeMs / 1000}s • " else ""
+    val detail = when (action.type) {
+        ActionType.VOLUME -> "${action.stream.name} -> ${action.levelPercent}% (restore=${action.autoRestoreVolume})"
+        ActionType.SOUND -> "${action.mediaFileName ?: action.builtInSound?.name} • ${action.durationMs / 1000}s (${action.stream.name})"
+        ActionType.TTS -> "\"${action.text.take(36)}\" (${action.stream.name})"
+        ActionType.OVERLAY -> "${action.overlayMode.name} • ${action.durationMs / 1000}s"
+        ActionType.TORCH -> "${action.torchPattern.name} • ${action.durationMs / 1000}s"
+        ActionType.VIBRATE -> "${action.vibratePreset.name} • ${action.durationMs / 1000}s"
+        ActionType.FAKE_NOTIFICATION -> "${action.title.ifBlank { "CueSync" }}: ${action.body.take(30)}"
+        ActionType.DELAY -> tr(isRu, "Wait ${action.durationMs / 1000}s", "Пауза ${action.durationMs / 1000}с")
+    }
+    return pre + detail
+}
