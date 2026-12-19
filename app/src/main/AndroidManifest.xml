@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Network (Internet Rooms WebSocket & streaming media cache) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <!-- Exact timers, reboot recovery, WakeLock, Foreground Services (Android 14-17 types) -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -62,6 +66,16 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- Deep link for QR code join (cuesync://join?code=XXXXXX&relay=wss://...) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="cuesync"
+                    android:host="join" />
+            </intent-filter>
         </activity>
 
         <!-- Active scenario execution FGS with persistent Kill-Switch (0 MB when idle) -->
@@ -89,6 +103,16 @@
             android:name=".bt.BluetoothSessionService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- User-initiated Internet Room WebSocket sync FGS (0 MB when idle) -->
+        <service
+            android:name=".rooms.RoomSessionService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-initiated Internet Room WebSocket synchronization session with persistent Kill-Switch." />
+        </service>
 
         <!-- Internal exact alarm & notification Kill-Switch receiver -->
         <receiver
