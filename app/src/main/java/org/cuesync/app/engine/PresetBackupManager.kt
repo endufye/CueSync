@@ -5,9 +5,10 @@ import android.net.Uri
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import org.cuesync.app.core.AppLogger
-import java.io.ByteArrayInputStream
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -35,6 +36,7 @@ object PresetBackupManager {
     private const val MEDIA_DIR_PREFIX = "media/"
     private const val MAX_JSON_BYTES = 5 * 1024 * 1024L
     private const val MAX_TOTAL_IMPORT_BYTES = 30 * 1024 * 1024L
+    private const val MAX_ZIP_ENTRIES = 200
 
     fun exportToJsonUri(
         context: Context,
@@ -116,28 +118,33 @@ object PresetBackupManager {
     }
 
     fun importFromUri(context: Context, uri: Uri): PresetImportResult {
+        val appCtx = context.applicationContext
+        val tempFile = File(appCtx.cacheDir, "import_tmp_${UUID.randomUUID().toString().take(8)}.bin")
         return try {
-            val rawBytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                readCappedBytes(input, MAX_TOTAL_IMPORT_BYTES)
+            // Stream directly to disk instead of allocating up to 30+ MB in heap
+            val writtenBytes = appCtx.contentResolver.openInputStream(uri)?.use { input ->
+                copyToFileCapped(input, tempFile, MAX_TOTAL_IMPORT_BYTES)
             } ?: return PresetImportResult.Error("Cannot open selected file")
 
-            if (rawBytes.isEmpty()) {
+            if (writtenBytes == 0L) {
                 return PresetImportResult.Error("Selected file is empty")
             }
 
-            val isZip = rawBytes.size >= 4 &&
-                rawBytes[0] == 0x50.toByte() &&
-                rawBytes[1] == 0x4B.toByte() &&
-                rawBytes[2] == 0x03.toByte() &&
-                rawBytes[3] == 0x04.toByte()
+            val header = ByteArray(4)
+            val headerRead = FileInputStream(tempFile).use { it.read(header) }
+            val isZip = headerRead == 4 &&
+                header[0] == 0x50.toByte() &&
+                header[1] == 0x4B.toByte() &&
+                header[2] == 0x03.toByte() &&
+                header[3] == 0x04.toByte()
 
             if (isZip) {
-                importZipBytes(context, rawBytes)
+                importZipFile(appCtx, tempFile)
             } else {
-                if (rawBytes.size > MAX_JSON_BYTES) {
+                if (writtenBytes > MAX_JSON_BYTES) {
                     return PresetImportResult.Error("JSON file is too large")
                 }
-                val jsonText = rawBytes.toString(Charsets.UTF_8)
+                val jsonText = tempFile.readText(Charsets.UTF_8)
                 val parsed = parseScenariosFlexible(jsonText)
                     ?: return PresetImportResult.Error("Invalid CueSync JSON preset format")
                 val importedCount = persistImportedScenarios(parsed, mediaRenameMap = emptyMap())
@@ -147,11 +154,12 @@ object PresetBackupManager {
         } catch (t: Throwable) {
             AppLogger.e("Backup", "Preset import failed", t)
             PresetImportResult.Error(t.message ?: "Import error")
+        } finally {
+            runCatching { tempFile.delete() }
         }
     }
 
-    private fun importZipBytes(context: Context, zipBytes: ByteArray): PresetImportResult {
-        val appCtx = context.applicationContext
+    private fun importZipFile(appCtx: Context, zipFile: File): PresetImportResult {
         val mediaDir = File(appCtx.filesDir, "media").apply {
             if (!exists()) mkdirs()
         }
@@ -163,12 +171,17 @@ object PresetBackupManager {
         try {
             var jsonText: String? = null
             var totalExtracted = 0L
+            var entryCount = 0
             val stagedMedia = mutableMapOf<String, File>()
 
-            ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            ZipInputStream(BufferedInputStream(FileInputStream(zipFile), 32 * 1024)).use { zis ->
                 val buffer = ByteArray(16 * 1024)
                 while (true) {
                     val entry = zis.nextEntry ?: break
+                    entryCount++
+                    if (entryCount > MAX_ZIP_ENTRIES) {
+                        return PresetImportResult.Error("Archive has too many entries")
+                    }
                     if (entry.isDirectory) {
                         zis.closeEntry()
                         continue
@@ -257,11 +270,12 @@ object PresetBackupManager {
                 importedMedia++
             }
 
+            // Persist scenarios FIRST so enforceMediaQuota treats the newly imported media as referenced
+            val importedCount = persistImportedScenarios(parsed, mediaRenameMap = renameMap)
             if (importedMedia > 0) {
                 ScenarioRepository.enforceMediaQuota(mediaDir)
             }
 
-            val importedCount = persistImportedScenarios(parsed, mediaRenameMap = renameMap)
             AppLogger.i(
                 "Backup",
                 "Imported $importedCount scenario(s) (disabled by default) and $importedMedia media file(s) from ZIP."
@@ -329,19 +343,24 @@ object PresetBackupManager {
         return count
     }
 
-    private fun readCappedBytes(input: java.io.InputStream, maxBytes: Long): ByteArray {
-        val out = ByteArrayOutputStream()
+    private fun copyToFileCapped(
+        input: java.io.InputStream,
+        target: File,
+        maxBytes: Long
+    ): Long {
         val buffer = ByteArray(16 * 1024)
         var total = 0L
-        while (true) {
-            val read = input.read(buffer)
-            if (read <= 0) break
-            total += read
-            if (total > maxBytes) {
-                throw IllegalStateException("File exceeds ${maxBytes / (1024 * 1024)} MB limit")
+        target.outputStream().use { out ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalStateException("File exceeds ${maxBytes / (1024 * 1024)} MB limit")
+                }
+                out.write(buffer, 0, read)
             }
-            out.write(buffer, 0, read)
         }
-        return out.toByteArray()
+        return total
     }
 }
