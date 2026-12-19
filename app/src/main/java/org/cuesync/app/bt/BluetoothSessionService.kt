@@ -12,11 +12,11 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import org.cuesync.app.MainActivity
 import org.cuesync.app.R
 import org.cuesync.app.core.AppLogger
 import org.cuesync.app.core.AppPrefs
+import org.cuesync.app.core.ForegroundServiceGuard
 import org.cuesync.app.engine.ScenarioAlarmReceiver
 import org.cuesync.app.engine.ScenarioAlarmScheduler
 
@@ -34,34 +34,34 @@ class BluetoothSessionService : Service() {
 
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(this), fgsType)
-            serviceRunning = true
         } catch (t: Throwable) {
             AppLogger.e("BtFGS", "startForeground failed", t)
-            serviceRunning = false
-            stopSelf()
+            guard.onForegroundFailed()
+            stopSelfResult(startId)
             return START_NOT_STICKY
         }
 
         if (intent?.action == ACTION_DISCONNECT_BT) {
+            val stopNow = guard.onForceStopInStartCommand()
             BtSessionManager.disconnect(applicationContext)
-            serviceRunning = false
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (stopNow) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelfResult(startId)
+            }
             return START_NOT_STICKY
         }
 
-        // Prevent stuck FGS if session already finished before onStartCommand ran
-        if (BtSessionManager.uiState.value.state == BtConnectionState.IDLE) {
-            serviceRunning = false
+        val isIdle = BtSessionManager.uiState.value.state == BtConnectionState.IDLE
+        if (guard.onForegroundEntered(isIdleNow = isIdle)) {
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopSelfResult(startId)
         }
 
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        serviceRunning = false
+        guard.onServiceDestroyed()
         super.onDestroy()
     }
 
@@ -88,27 +88,23 @@ class BluetoothSessionService : Service() {
         const val ACTION_START_OR_UPDATE = "org.cuesync.app.BT_FGS_START"
         const val ACTION_DISCONNECT_BT = "org.cuesync.app.BT_FGS_DISCONNECT"
 
-        @Volatile
-        private var serviceRunning = false
+        private val guard = ForegroundServiceGuard("BtFGS")
 
         fun startOrUpdate(context: Context) {
             val appCtx = context.applicationContext
-            if (serviceRunning) {
-                updateNotificationIfRunning(appCtx)
-                return
-            }
             val intent = Intent(appCtx, BluetoothSessionService::class.java).apply {
                 action = ACTION_START_OR_UPDATE
             }
-            runCatching {
-                ContextCompat.startForegroundService(appCtx, intent)
-            }.onFailure { err ->
-                AppLogger.w("BtFGS", "Could not start BluetoothSessionService: ${err.message}")
-            }
+            guard.requestStart(
+                context = appCtx,
+                intent = intent,
+                alwaysDeliverIntent = false,
+                onAlreadyRunning = { updateNotificationIfRunning(appCtx) }
+            )
         }
 
         fun updateNotificationIfRunning(context: Context) {
-            if (!serviceRunning) return
+            if (!guard.isRunning) return
             runCatching {
                 val nm = context.applicationContext
                     .getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -117,11 +113,7 @@ class BluetoothSessionService : Service() {
         }
 
         fun stop(context: Context) {
-            val appCtx = context.applicationContext
-            serviceRunning = false
-            runCatching {
-                appCtx.stopService(Intent(appCtx, BluetoothSessionService::class.java))
-            }
+            guard.requestStop(context.applicationContext, BluetoothSessionService::class.java)
         }
 
         private fun buildNotification(context: Context): Notification {
