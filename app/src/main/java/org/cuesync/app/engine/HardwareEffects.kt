@@ -51,6 +51,7 @@ class HardwareEffects(private val context: Context) {
     @Volatile
     private var activeTtsDeferred: CompletableDeferred<Unit>? = null
 
+    private val flashLock = Any()
     private var cachedFlashCameraId: String? = null
     private var flashChecked = false
 
@@ -72,21 +73,26 @@ class HardwareEffects(private val context: Context) {
     fun hasFlash(): Boolean = findFlashCameraId() != null
 
     private fun findFlashCameraId(): String? {
-        if (flashChecked) return cachedFlashCameraId
-        flashChecked = true
-        val cm = cameraManager ?: return null
-        cachedFlashCameraId = runCatching {
-            val ids = cm.cameraIdList
-            ids.firstOrNull { id ->
-                val chars = cm.getCameraCharacteristics(id)
-                chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
-                    chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-            } ?: ids.firstOrNull { id ->
-                cm.getCameraCharacteristics(id)
-                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        synchronized(flashLock) {
+            if (flashChecked) return cachedFlashCameraId
+            val cm = cameraManager ?: return null
+            val queryResult = runCatching {
+                val ids = cm.cameraIdList
+                ids.firstOrNull { id ->
+                    val chars = cm.getCameraCharacteristics(id)
+                    chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                        chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+                } ?: ids.firstOrNull { id ->
+                    cm.getCameraCharacteristics(id)
+                        .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                }
             }
-        }.getOrNull()
-        return cachedFlashCameraId
+            if (queryResult.isSuccess) {
+                cachedFlashCameraId = queryResult.getOrNull()
+                flashChecked = true
+            }
+            return cachedFlashCameraId
+        }
     }
 
     private fun setTorchRaw(on: Boolean): Boolean {
@@ -300,11 +306,12 @@ class HardwareEffects(private val context: Context) {
 
             while (isActive && System.currentTimeMillis() - start < targetDuration) {
                 val elapsed = System.currentTimeMillis() - start
-                if (!loop && elapsed > 300L && !player.isPlaying) break
+                val stillPlaying = runCatching { player.isPlaying }.getOrDefault(false)
+                if (!loop && elapsed > 300L && !stillPlaying) break
                 if (effectiveFade > 0L) {
                     val vol = (0.05f + 0.95f * (elapsed.toFloat() / effectiveFade.toFloat()))
                         .coerceIn(0.05f, 1.0f)
-                    player.setVolume(vol, vol)
+                    if (runCatching { player.setVolume(vol, vol) }.isFailure) break
                 }
                 delay(50L)
             }
@@ -336,22 +343,32 @@ class HardwareEffects(private val context: Context) {
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(buildAudioAttributes(stream))
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(maxOf(byteLen, minBuf))
-            .setTransferMode(AudioTrack.MODE_STATIC)
-            .build()
 
-        activeAudioTracks.add(track)
+        var track: AudioTrack? = null
         try {
-            track.write(pcm, 0, pcm.size)
+            val built = AudioTrack.Builder()
+                .setAudioAttributes(buildAudioAttributes(stream))
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(maxOf(byteLen, minBuf))
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+
+            if (built.state != AudioTrack.STATE_INITIALIZED) {
+                runCatching { built.release() }
+                AppLogger.w("Audio", "AudioTrack failed to initialize for $soundId")
+                return@withContext
+            }
+
+            track = built
+            activeAudioTracks.add(built)
+
+            built.write(pcm, 0, pcm.size)
             val clipDurationMs = (pcm.size * 1000L) / sampleRate
             val targetDuration = if (durationMs > 0L) {
                 durationMs.coerceIn(300L, 120_000L)
@@ -360,16 +377,16 @@ class HardwareEffects(private val context: Context) {
             }
 
             if (loop || targetDuration > clipDurationMs) {
-                track.setLoopPoints(0, pcm.size, -1)
+                built.setLoopPoints(0, pcm.size, -1)
             }
 
             if (fadeInMs > 0L) {
-                track.setVolume(0.05f)
+                built.setVolume(0.05f)
             } else {
-                track.setVolume(1.0f)
+                built.setVolume(1.0f)
             }
 
-            track.play()
+            built.play()
             AppLogger.i(
                 "Audio",
                 "Playing built-in $soundId on $stream (${streamVolumeInfo(stream)}, ${targetDuration}ms)"
@@ -382,7 +399,7 @@ class HardwareEffects(private val context: Context) {
                     val elapsed = System.currentTimeMillis() - start
                     val vol = (0.05f + 0.95f * (elapsed.toFloat() / effectiveFade.toFloat()))
                         .coerceIn(0.05f, 1.0f)
-                    track.setVolume(vol)
+                    if (runCatching { built.setVolume(vol) }.isFailure) break
                 }
                 delay(40L)
             }
@@ -391,9 +408,11 @@ class HardwareEffects(private val context: Context) {
         } catch (t: Throwable) {
             AppLogger.e("Audio", "AudioTrack failed for $soundId", t)
         } finally {
-            activeAudioTracks.remove(track)
-            runCatching { track.stop() }
-            runCatching { track.release() }
+            track?.let { t ->
+                activeAudioTracks.remove(t)
+                runCatching { t.stop() }
+                runCatching { t.release() }
+            }
         }
     }
 
@@ -470,7 +489,6 @@ class HardwareEffects(private val context: Context) {
             return
         }
 
-        // Serialize concurrent TTS actions so listeners/engine don't collide in parallel mode
         ttsMutex.withLock {
             val engine = getOrInitTts() ?: run {
                 AppLogger.w("TTS", "TextToSpeech engine unavailable on this device.")
@@ -525,23 +543,32 @@ class HardwareEffects(private val context: Context) {
     }
 
     private suspend fun getOrInitTts(): TextToSpeech? {
-        tts?.let { return it }
+        synchronized(ttsLock) { tts }?.let { return it }
         val initDeferred = CompletableDeferred<Boolean>()
         var instance: TextToSpeech? = null
-        withContext(Dispatchers.Main) {
-            instance = TextToSpeech(appContext) { status ->
-                initDeferred.complete(status == TextToSpeech.SUCCESS)
+        try {
+            withContext(Dispatchers.Main) {
+                instance = TextToSpeech(appContext) { status ->
+                    initDeferred.complete(status == TextToSpeech.SUCCESS)
+                }
             }
-        }
-        val ok = withTimeoutOrNull(5000L) { initDeferred.await() } == true
-        return synchronized(ttsLock) {
-            if (ok && instance != null) {
-                tts = instance
-                instance
-            } else {
-                runCatching { instance?.shutdown() }
-                null
+            val ok = withTimeoutOrNull(5000L) { initDeferred.await() } == true
+            return synchronized(ttsLock) {
+                if (ok && instance != null) {
+                    tts = instance
+                    instance
+                } else {
+                    runCatching { instance?.shutdown() }
+                    null
+                }
             }
+        } catch (ce: CancellationException) {
+            runCatching { instance?.shutdown() }
+            throw ce
+        } catch (t: Throwable) {
+            AppLogger.w("TTS", "TextToSpeech init failed: ${t.message}")
+            runCatching { instance?.shutdown() }
+            return null
         }
     }
 
@@ -565,10 +592,14 @@ class HardwareEffects(private val context: Context) {
 
         activeTtsDeferred?.complete(Unit)
         activeTtsDeferred = null
-        synchronized(ttsLock) {
-            runCatching { tts?.stop() }
-            runCatching { tts?.shutdown() }
+        val oldTts = synchronized(ttsLock) {
+            val ref = tts
             tts = null
+            ref
+        }
+        if (oldTts != null) {
+            runCatching { oldTts.stop() }
+            runCatching { oldTts.shutdown() }
         }
     }
 }
