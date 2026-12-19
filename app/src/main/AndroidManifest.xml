@@ -2,9 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Network (Internet Rooms WebSocket & streaming media cache) -->
+    <!-- Network (Internet Rooms WebSocket, streaming media cache & in-app updates) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Exact timers, reboot recovery, WakeLock, Foreground Services (Android 14-17 types) -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -77,6 +78,17 @@
                     android:host="join" />
             </intent-filter>
         </activity>
+
+        <!-- FileProvider for in-app APK installation -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- Active scenario execution FGS with persistent Kill-Switch (0 MB when idle) -->
         <service
