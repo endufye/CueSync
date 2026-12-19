@@ -75,6 +75,8 @@ data class RoomUiState(
 )
 
 object RoomSessionManager {
+    private val HOST_RECONNECT_DELAYS_MS = longArrayOf(2_000L, 3_000L, 4_000L, 5_000L, 6_000L, 8_000L)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionCounter = AtomicLong(0L)
 
@@ -98,6 +100,8 @@ object RoomSessionManager {
     private var currentRelayUrl: String = ""
     @Volatile
     private var isHostRole: Boolean = false
+    @Volatile
+    private var hostReconnectAttempt: Int = 0
 
     private var telemetryJob: Job? = null
     private var ntpJob: Job? = null
@@ -117,6 +121,7 @@ object RoomSessionManager {
     fun createRoom(context: Context) {
         val appCtx = context.applicationContext
         val relayUrl = AppPrefs.getRelayUrl(appCtx)
+        hostReconnectAttempt = 0
         connectInternal(
             appCtx = appCtx,
             relayUrl = relayUrl,
@@ -134,6 +139,7 @@ object RoomSessionManager {
             return
         }
         val relayUrl = AppPrefs.getRelayUrl(appCtx)
+        hostReconnectAttempt = 0
         connectInternal(
             appCtx = appCtx,
             relayUrl = relayUrl,
@@ -165,6 +171,7 @@ object RoomSessionManager {
         activeSocket = null
         currentToken = ""
         isHostRole = false
+        hostReconnectAttempt = 0
         uploadedMediaCache.clear()
         downloadedMediaCache.clear()
 
@@ -396,7 +403,7 @@ object RoomSessionManager {
             if (rejoinToken != null) {
                 prev.copy(
                     state = RoomConnectionState.HOST_RECONNECTING,
-                    lastStatus = "Reconnecting to room ${joinCode.orEmpty()}..."
+                    lastStatus = "Reconnecting to room ${joinCode.orEmpty()} (${hostReconnectAttempt}/${HOST_RECONNECT_DELAYS_MS.size})..."
                 )
             } else {
                 RoomUiState(
@@ -408,14 +415,12 @@ object RoomSessionManager {
             }
         }
 
-        // Note: Do NOT start RoomSessionService during initial CONNECTING.
-        // Fast network/DNS errors (<50ms) would stop it before onStartCommand runs.
         // FGS starts only once ROOM_CREATED / ROOM_JOINED confirms an active session.
-
         val request = try {
             Request.Builder().url(relayUrl).build()
         } catch (t: Throwable) {
             AppLogger.e("Room", "Invalid Relay URL", t)
+            hostReconnectAttempt = 0
             _uiState.value = RoomUiState(lastStatus = "Invalid Relay URL: ${t.message}")
             RoomSessionService.stop(appCtx)
             return
@@ -498,13 +503,21 @@ object RoomSessionManager {
             stateNow.roomCode.isNotBlank() &&
             currentToken.isNotBlank()
 
-        if (canRejoinHost) {
-            AppLogger.w("Room", "Host socket dropped ($reason); attempting REJOIN_HOST within 30s grace window.")
+        if (canRejoinHost && hostReconnectAttempt < HOST_RECONNECT_DELAYS_MS.size) {
+            val delayMs = HOST_RECONNECT_DELAYS_MS[hostReconnectAttempt]
+            hostReconnectAttempt++
+            val attemptNum = hostReconnectAttempt
+            val maxAttempts = HOST_RECONNECT_DELAYS_MS.size
+
+            AppLogger.w(
+                "Room",
+                "Host socket dropped ($reason); REJOIN_HOST attempt $attemptNum/$maxAttempts in ${delayMs}ms."
+            )
             cancelBackgroundJobs()
             _uiState.update {
                 it.copy(
                     state = RoomConnectionState.HOST_RECONNECTING,
-                    lastStatus = "Connection lost, rejoining..."
+                    lastStatus = "Connection lost, rejoining ($attemptNum/$maxAttempts)..."
                 )
             }
             RoomSessionService.updateNotificationIfRunning(appCtx)
@@ -514,7 +527,7 @@ object RoomSessionManager {
             val savedUrl = currentRelayUrl
 
             reconnectJob = scope.launch {
-                delay(2500L)
+                delay(delayMs)
                 if (sessionCounter.get() == myToken) {
                     connectInternal(
                         appCtx = appCtx,
@@ -528,10 +541,17 @@ object RoomSessionManager {
             return
         }
 
+        val finalStatus = if (canRejoinHost) {
+            "Reconnect timed out (30s grace window expired)"
+        } else {
+            reason
+        }
         cancelBackgroundJobs()
         activeSocket = null
         currentToken = ""
-        _uiState.value = RoomUiState(lastStatus = reason)
+        isHostRole = false
+        hostReconnectAttempt = 0
+        _uiState.value = RoomUiState(lastStatus = finalStatus)
         RoomSessionService.stop(appCtx)
     }
 
@@ -541,6 +561,7 @@ object RoomSessionManager {
                 val code = env.roomCode.orEmpty()
                 currentToken = env.token.orEmpty()
                 isHostRole = true
+                hostReconnectAttempt = 0
                 _uiState.update {
                     it.copy(
                         state = RoomConnectionState.HOST_ACTIVE,
@@ -560,6 +581,7 @@ object RoomSessionManager {
                 val joinedAsHost = env.role == RoomMsgType.ROLE_HOST
                 currentToken = env.token.orEmpty()
                 isHostRole = joinedAsHost
+                hostReconnectAttempt = 0
 
                 _uiState.update { prev ->
                     prev.copy(
@@ -701,6 +723,7 @@ object RoomSessionManager {
                 activeSocket = null
                 currentToken = ""
                 isHostRole = false
+                hostReconnectAttempt = 0
                 _uiState.value = RoomUiState(lastStatus = msg)
                 RoomSessionService.stop(appCtx)
             }
@@ -716,6 +739,8 @@ object RoomSessionManager {
                     runCatching { activeSocket?.close(1000, errMsg) }
                     activeSocket = null
                     currentToken = ""
+                    isHostRole = false
+                    hostReconnectAttempt = 0
                     _uiState.value = RoomUiState(lastStatus = errMsg)
                     RoomSessionService.stop(appCtx)
                 } else {
@@ -810,7 +835,6 @@ object RoomSessionManager {
         synchronized(ntpLock) { ntpSamples.clear() }
         ntpJob?.cancel()
         ntpJob = scope.launch {
-            // 5 rapid initial samples for tight sync, then refresh every 30s
             repeat(5) {
                 if (!isActive || sessionCounter.get() != myToken) return@launch
                 sendEnvelope(
