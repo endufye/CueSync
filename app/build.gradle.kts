@@ -5,7 +5,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
-val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 6
+val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 7
+val githubRepo = (System.getenv("GITHUB_REPOSITORY") ?: "")
+    .trim()
+    .replace("\"", "")
 
 android {
     namespace = "org.cuesync.app"
@@ -16,7 +19,9 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = ciRunNumber
-        versionName = "0.6.0-stage6"
+        versionName = "0.7.0-stage7"
+
+        buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
 
         vectorDrawables {
             useSupportLibrary = true
@@ -102,7 +107,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Zero-GMS networking (WebSocket + streaming HTTPS media) & QR generation
+    // Zero-GMS networking (WebSocket + streaming HTTPS media + in-app updater) & QR generation
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.zxing:core:3.5.3")
 }
