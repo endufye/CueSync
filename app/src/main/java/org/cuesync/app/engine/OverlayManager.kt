@@ -72,15 +72,21 @@ class OverlayManager(context: Context) {
         wakeScreenBriefly()
 
         val dismissSignal = CompletableDeferred<Unit>()
-        val shown = withContext(Dispatchers.Main) {
-            attachOverlayView(ownerRunId, action, preloadedDrawable, dismissSignal)
-        }
-        if (!shown) return
-
-        val totalMs = action.durationMs.coerceIn(500L, 300_000L)
-        val endTime = System.currentTimeMillis() + totalMs
+        val callerContext = currentCoroutineContext()
 
         try {
+            val shown = withContext(Dispatchers.Main) {
+                if (!callerContext.isActive) {
+                    false
+                } else {
+                    attachOverlayView(ownerRunId, action, preloadedDrawable, dismissSignal)
+                }
+            }
+            if (!shown) return
+
+            val totalMs = action.durationMs.coerceIn(500L, 300_000L)
+            val endTime = System.currentTimeMillis() + totalMs
+
             while (currentCoroutineContext().isActive &&
                 !dismissSignal.isCompleted &&
                 System.currentTimeMillis() < endTime
@@ -277,6 +283,7 @@ class OverlayManager(context: Context) {
                 )
                 true
             } catch (t: Throwable) {
+                stopAnimatedDrawableLocked()
                 AppLogger.e("Overlay", "Failed to add overlay window", t)
                 false
             }
@@ -430,12 +437,16 @@ class OverlayManager(context: Context) {
         }
     }
 
-    private fun detachLocked() {
+    private fun stopAnimatedDrawableLocked() {
         val anim = currentAnimatedDrawable
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && anim is AnimatedImageDrawable) {
             runCatching { anim.stop() }
         }
         currentAnimatedDrawable = null
+    }
+
+    private fun detachLocked() {
+        stopAnimatedDrawableLocked()
         currentDismissSignal?.complete(Unit)
         currentDismissSignal = null
         currentView?.let { view ->
