@@ -41,12 +41,12 @@ object ScenarioRepository {
     fun init(context: Context) {
         synchronized(lock) {
             val appCtx = context.applicationContext
-            scenariosFile = File(appCtx.filesDir, "scenarios.json")
+            val file = File(appCtx.filesDir, "scenarios.json")
+            scenariosFile = file
             mediaDir = File(appCtx.filesDir, "media").apply {
                 if (!exists()) mkdirs()
             }
 
-            val file = scenariosFile!!
             if (file.exists()) {
                 _scenarios.value = loadScenariosSafelyLocked(file)
             } else {
@@ -168,7 +168,7 @@ object ScenarioRepository {
 
     fun resolveMediaFile(context: Context, fileName: String?): File? {
         if (fileName.isNullOrBlank()) return null
-        val dir = mediaDir ?: File(context.applicationContext.filesDir, "media")
+        val dir = synchronized(lock) { mediaDir } ?: File(context.applicationContext.filesDir, "media")
         val sanitized = File(fileName).name
         val candidate = File(dir, sanitized)
         return candidate.takeIf { it.exists() && it.isFile }
@@ -177,9 +177,11 @@ object ScenarioRepository {
     fun importMediaUri(context: Context, uri: Uri, prefix: String): MediaImportResult {
         return try {
             val appCtx = context.applicationContext
-            val dir = mediaDir ?: File(appCtx.filesDir, "media").also {
-                if (!it.exists()) it.mkdirs()
-                mediaDir = it
+            val dir = synchronized(lock) {
+                mediaDir ?: File(appCtx.filesDir, "media").also {
+                    if (!it.exists()) it.mkdirs()
+                    mediaDir = it
+                }
             }
 
             val resolver = appCtx.contentResolver
@@ -222,9 +224,15 @@ object ScenarioRepository {
     /** Enforces the 150 MB disk cap on files/media/ by deleting oldest unreferenced files first. */
     fun enforceMediaQuota(dir: File, protectFile: File? = null) {
         if (!dir.exists()) return
+        val referencedNames = _scenarios.value
+            .flatMap { it.actions }
+            .mapNotNull { it.mediaFileName?.takeIf(String::isNotBlank) }
+            .map { File(it).name }
+            .toSet()
+
         val files = dir.listFiles()
             ?.filter { it.isFile && !it.name.endsWith(".part") }
-            ?.sortedBy { it.lastModified() }
+            ?.sortedWith(compareBy<File> { it.name in referencedNames }.thenBy { it.lastModified() })
             ?: return
 
         var totalBytes = files.sumOf { it.length() }
