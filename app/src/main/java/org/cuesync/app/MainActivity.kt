@@ -1,6 +1,7 @@
 package org.cuesync.app
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,6 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
@@ -31,12 +34,14 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,17 +64,21 @@ import org.cuesync.app.core.PermissionSnapshot
 import org.cuesync.app.engine.ActionExecutor
 import org.cuesync.app.ui.screens.BluetoothRemoteScreen
 import org.cuesync.app.ui.screens.HubScreen
+import org.cuesync.app.ui.screens.InternetRoomsScreen
 import org.cuesync.app.ui.screens.LanguageSelectionScreen
 import org.cuesync.app.ui.screens.LocalScenariosScreen
 import org.cuesync.app.ui.screens.LogsScreen
+import org.cuesync.app.ui.screens.PendingRoomJoin
 import org.cuesync.app.ui.screens.PermissionWizardScreen
 import org.cuesync.app.ui.screens.SettingsScreen
 import org.cuesync.app.ui.theme.CueColors
 import org.cuesync.app.ui.theme.CueSyncTheme
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var permissionsState: MutableStateFlow<PermissionSnapshot>
+    private val pendingRoomJoin = MutableStateFlow<PendingRoomJoin?>(null)
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppPrefs.wrapContextWithLocale(newBase))
@@ -85,11 +94,13 @@ class MainActivity : ComponentActivity() {
 
         AppPrefs.init(this)
         permissionsState = MutableStateFlow(PermissionHelper.snapshot(this))
+        handleJoinIntent(intent)
 
         setContent {
             CueSyncTheme {
                 val config by AppPrefs.config.collectAsState()
                 val permissions by permissionsState.collectAsState()
+                val incomingJoin by pendingRoomJoin.collectAsState()
 
                 if (!config.languageSelected) {
                     LanguageSelectionScreen(
@@ -110,6 +121,8 @@ class MainActivity : ComponentActivity() {
                     CueSyncShell(
                         config = config,
                         permissions = permissions,
+                        pendingRoomJoin = incomingJoin,
+                        onConsumePendingRoomJoin = { pendingRoomJoin.value = null },
                         onRefreshPermissions = ::refreshPermissions,
                         onSelectLanguage = { lang ->
                             if (lang != config.languageCode) {
@@ -126,9 +139,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleJoinIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         refreshPermissions()
+    }
+
+    private fun handleJoinIntent(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (!uri.scheme.equals("cuesync", ignoreCase = true)) return
+        if (!uri.host.equals("join", ignoreCase = true)) return
+
+        val rawCode = uri.getQueryParameter("code")
+            ?.trim()
+            ?.uppercase(Locale.US)
+            ?.filter { it.isLetterOrDigit() }
+            ?.take(6)
+            .orEmpty()
+        val relay = uri.getQueryParameter("relay")?.trim()
+
+        if (rawCode.isNotEmpty()) {
+            pendingRoomJoin.value = PendingRoomJoin(code = rawCode, relayUrl = relay)
+        }
     }
 
     private fun refreshPermissions() {
@@ -139,14 +176,25 @@ class MainActivity : ComponentActivity() {
 }
 
 private data class NavTab(
+    val id: Int,
     val label: String,
     val icon: ImageVector
 )
+
+private const val TAB_HUB = 0
+private const val TAB_LOCAL = 1
+private const val TAB_BT = 2
+private const val TAB_ROOMS = 3
+private const val TAB_SETTINGS = 4
+private const val TAB_PERMISSIONS = 5
+private const val TAB_LOGS = 6
 
 @Composable
 private fun CueSyncShell(
     config: AppConfig,
     permissions: PermissionSnapshot,
+    pendingRoomJoin: PendingRoomJoin?,
+    onConsumePendingRoomJoin: () -> Unit,
     onRefreshPermissions: () -> Unit,
     onSelectLanguage: (String) -> Unit,
     onSaveRelayUrl: (String) -> Boolean
@@ -155,56 +203,111 @@ private fun CueSyncShell(
     val isRu = config.languageCode == AppPrefs.LANG_RU
     val activeRuns by ActionExecutor.activeRuns.collectAsState()
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(TAB_HUB) }
 
-    val tabs = listOf(
-        NavTab(stringResource(R.string.nav_hub), Icons.Rounded.Dashboard),
-        NavTab(if (isRu) "Сценар." else "Local", Icons.Rounded.Bolt),
-        NavTab("BT", Icons.Rounded.Bluetooth),
-        NavTab(stringResource(R.string.nav_permissions), Icons.Rounded.Shield),
-        NavTab(stringResource(R.string.nav_logs), Icons.Rounded.Terminal),
-        NavTab(if (isRu) "Настр." else "Settings", Icons.Rounded.Settings)
+    // Automatically jump to Internet Rooms when opened via cuesync://join QR link
+    LaunchedEffect(pendingRoomJoin) {
+        if (pendingRoomJoin != null) {
+            selectedTab = TAB_ROOMS
+        }
+    }
+
+    val bottomTabs = listOf(
+        NavTab(TAB_HUB, stringResource(R.string.nav_hub), Icons.Rounded.Dashboard),
+        NavTab(TAB_LOCAL, if (isRu) "Сценар." else "Local", Icons.Rounded.Bolt),
+        NavTab(TAB_BT, "BT", Icons.Rounded.Bluetooth),
+        NavTab(TAB_ROOMS, if (isRu) "Комнаты" else "Rooms", Icons.Rounded.Public),
+        NavTab(TAB_SETTINGS, if (isRu) "Настр." else "Settings", Icons.Rounded.Settings)
     )
+
+    val allRequiredGranted = permissions.requiredGranted >= permissions.requiredTotal
 
     Scaffold(
         containerColor = CueColors.BgObsidian,
         topBar = {
-            if (activeRuns.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CueColors.SurfaceDark)
+                    .statusBarsPadding()
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(CueColors.NeonRed.copy(alpha = 0.2f))
-                        .statusBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (isRu) {
-                            "Активно задач: ${activeRuns.size}"
-                        } else {
-                            "Running tasks: ${activeRuns.size}"
-                        },
-                        color = CueColors.TextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
+                        text = "CueSync",
+                        color = CueColors.NeonCyan,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
                     )
-                    Button(
-                        onClick = { ActionExecutor.stopAll(context, cancelAlarms = true) },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CueColors.NeonRed,
-                            contentColor = CueColors.TextPrimary
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                onRefreshPermissions()
+                                selectedTab = TAB_PERMISSIONS
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = stringResource(R.string.nav_permissions),
+                                tint = when {
+                                    selectedTab == TAB_PERMISSIONS -> CueColors.NeonCyan
+                                    allRequiredGranted -> CueColors.NeonGreen
+                                    else -> CueColors.NeonAmber
+                                }
+                            )
+                        }
+                        IconButton(onClick = { selectedTab = TAB_LOGS }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Terminal,
+                                contentDescription = stringResource(R.string.nav_logs),
+                                tint = if (selectedTab == TAB_LOGS) CueColors.NeonCyan else CueColors.TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                if (activeRuns.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(CueColors.NeonRed.copy(alpha = 0.2f))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (isRu) "СТОП ВСЁ" else "STOP ALL",
-                            fontSize = 12.sp,
+                            text = if (isRu) {
+                                "Активно задач: ${activeRuns.size}"
+                            } else {
+                                "Running tasks: ${activeRuns.size}"
+                            },
+                            color = CueColors.TextPrimary,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
+                        Button(
+                            onClick = { ActionExecutor.stopAll(context, cancelAlarms = true) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CueColors.NeonRed,
+                                contentColor = CueColors.TextPrimary
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (isRu) "СТОП ВСЁ" else "STOP ALL",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -214,12 +317,12 @@ private fun CueSyncShell(
                 containerColor = CueColors.SurfaceDark,
                 tonalElevation = 0.dp
             ) {
-                tabs.forEachIndexed { index, tab ->
+                bottomTabs.forEach { tab ->
                     NavigationBarItem(
-                        selected = selectedTab == index,
+                        selected = selectedTab == tab.id,
                         onClick = {
-                            selectedTab = index
-                            if (index == 0 || index == 3) {
+                            selectedTab = tab.id
+                            if (tab.id == TAB_HUB) {
                                 onRefreshPermissions()
                             }
                         },
@@ -229,7 +332,7 @@ private fun CueSyncShell(
                         label = {
                             Text(
                                 text = tab.label,
-                                fontSize = 9.5.sp,
+                                fontSize = 10.sp,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -253,32 +356,41 @@ private fun CueSyncShell(
                 .padding(innerPadding)
         ) {
             when (selectedTab) {
-                0 -> HubScreen(
+                TAB_HUB -> HubScreen(
                     config = config,
                     permissions = permissions,
                     onOpenPermissions = {
                         onRefreshPermissions()
-                        selectedTab = 3
+                        selectedTab = TAB_PERMISSIONS
                     },
-                    onOpenSettings = { selectedTab = 5 }
+                    onOpenSettings = { selectedTab = TAB_SETTINGS }
                 )
 
-                1 -> LocalScenariosScreen(languageCode = config.languageCode)
+                TAB_LOCAL -> LocalScenariosScreen(languageCode = config.languageCode)
 
-                2 -> BluetoothRemoteScreen(languageCode = config.languageCode)
+                TAB_BT -> BluetoothRemoteScreen(languageCode = config.languageCode)
 
-                3 -> PermissionWizardScreen(
-                    permissions = permissions,
-                    onRefresh = onRefreshPermissions
+                TAB_ROOMS -> InternetRoomsScreen(
+                    languageCode = config.languageCode,
+                    relayUrl = config.relayUrl,
+                    pendingJoin = pendingRoomJoin,
+                    onConsumePendingJoin = onConsumePendingRoomJoin,
+                    onApplyRelayUrl = onSaveRelayUrl,
+                    onOpenSettings = { selectedTab = TAB_SETTINGS }
                 )
 
-                4 -> LogsScreen()
-
-                5 -> SettingsScreen(
+                TAB_SETTINGS -> SettingsScreen(
                     config = config,
                     onSelectLanguage = onSelectLanguage,
                     onSaveRelayUrl = onSaveRelayUrl
                 )
+
+                TAB_PERMISSIONS -> PermissionWizardScreen(
+                    permissions = permissions,
+                    onRefresh = onRefreshPermissions
+                )
+
+                TAB_LOGS -> LogsScreen()
             }
         }
     }
