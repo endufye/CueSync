@@ -63,6 +63,7 @@ import org.cuesync.app.core.PermissionHelper
 import org.cuesync.app.core.PermissionSnapshot
 import org.cuesync.app.engine.ActionExecutor
 import org.cuesync.app.ui.screens.BluetoothRemoteScreen
+import org.cuesync.app.ui.screens.ForceUpdateScreen
 import org.cuesync.app.ui.screens.HubScreen
 import org.cuesync.app.ui.screens.InternetRoomsScreen
 import org.cuesync.app.ui.screens.LanguageSelectionScreen
@@ -73,6 +74,7 @@ import org.cuesync.app.ui.screens.PermissionWizardScreen
 import org.cuesync.app.ui.screens.SettingsScreen
 import org.cuesync.app.ui.theme.CueColors
 import org.cuesync.app.ui.theme.CueSyncTheme
+import org.cuesync.app.update.AppUpdateManager
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -96,44 +98,60 @@ class MainActivity : ComponentActivity() {
         permissionsState = MutableStateFlow(PermissionHelper.snapshot(this))
         handleJoinIntent(intent)
 
+        if (savedInstanceState == null) {
+            AppUpdateManager.checkOnLaunch(this)
+        }
+
         setContent {
             CueSyncTheme {
                 val config by AppPrefs.config.collectAsState()
                 val permissions by permissionsState.collectAsState()
                 val incomingJoin by pendingRoomJoin.collectAsState()
+                val updateState by AppUpdateManager.uiState.collectAsState()
 
-                if (!config.languageSelected) {
-                    LanguageSelectionScreen(
-                        currentLanguage = config.languageCode,
-                        onPreviewLanguage = { lang ->
-                            if (lang != config.languageCode) {
-                                AppPrefs.setLanguage(this, lang, markSelected = false)
-                                recreate()
-                            }
-                        },
-                        onConfirmLanguage = { lang ->
-                            val changed = lang != config.languageCode
-                            AppPrefs.setLanguage(this, lang, markSelected = true)
-                            if (changed) recreate()
-                        }
-                    )
-                } else {
-                    CueSyncShell(
-                        config = config,
-                        permissions = permissions,
-                        pendingRoomJoin = incomingJoin,
-                        onConsumePendingRoomJoin = { pendingRoomJoin.value = null },
-                        onRefreshPermissions = ::refreshPermissions,
-                        onSelectLanguage = { lang ->
-                            if (lang != config.languageCode) {
+                when {
+                    updateState.requiredUpdate != null -> {
+                        ForceUpdateScreen(
+                            languageCode = config.languageCode,
+                            state = updateState
+                        )
+                    }
+
+                    !config.languageSelected -> {
+                        LanguageSelectionScreen(
+                            currentLanguage = config.languageCode,
+                            onPreviewLanguage = { lang ->
+                                if (lang != config.languageCode) {
+                                    AppPrefs.setLanguage(this, lang, markSelected = false)
+                                    recreate()
+                                }
+                            },
+                            onConfirmLanguage = { lang ->
+                                val changed = lang != config.languageCode
                                 AppPrefs.setLanguage(this, lang, markSelected = true)
-                                recreate()
+                                if (changed) recreate()
                             }
-                        },
-                        onSaveRelayUrl = { url ->
-                            AppPrefs.setRelayUrl(this, url)
-                        }
-                    )
+                        )
+                    }
+
+                    else -> {
+                        CueSyncShell(
+                            config = config,
+                            permissions = permissions,
+                            pendingRoomJoin = incomingJoin,
+                            onConsumePendingRoomJoin = { pendingRoomJoin.value = null },
+                            onRefreshPermissions = ::refreshPermissions,
+                            onSelectLanguage = { lang ->
+                                if (lang != config.languageCode) {
+                                    AppPrefs.setLanguage(this, lang, markSelected = true)
+                                    recreate()
+                                }
+                            },
+                            onSaveRelayUrl = { url ->
+                                AppPrefs.setRelayUrl(this, url)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -148,6 +166,14 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissions()
+        AppUpdateManager.onResumeCheckPendingInstall(this)
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            AppUpdateManager.resetSessionCheck()
+        }
+        super.onDestroy()
     }
 
     private fun handleJoinIntent(intent: Intent?) {
