@@ -88,7 +88,7 @@ fun LogsScreen() {
             fontSize = 13.sp
         )
 
-        if (lastCrashTime != null) {
+        lastCrashTime?.let { crashTs ->
             Spacer(modifier = Modifier.height(10.dp))
             NeonCard(
                 modifier = Modifier.fillMaxWidth(),
@@ -107,7 +107,7 @@ fun LogsScreen() {
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = stringResource(R.string.logs_crash_banner, lastCrashTime!!),
+                        text = stringResource(R.string.logs_crash_banner, crashTs),
                         color = CueColors.NeonRed,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
