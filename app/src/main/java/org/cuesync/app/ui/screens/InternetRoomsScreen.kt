@@ -892,3 +892,777 @@ private fun HostMembersCard(
                                     if (tel != null && tel.batteryPercent >= 0) {
                                         item {
                                             StatusPill(
+                                                text = "${tel.batteryPercent}%${if (tel.isCharging) " ⚡" else ""}",
+                                                accentColor = if (tel.batteryPercent <= 19) CueColors.NeonRed else CueColors.NeonCyan
+                                            )
+                                        }
+                                    }
+                                    if (m.rootPowerAllowed) {
+                                        item {
+                                            StatusPill(text = "ROOT OK", accentColor = CueColors.NeonRed)
+                                        }
+                                    }
+                                }
+                            }
+                            IconButton(onClick = { onKick(m.clientId) }) {
+                                Icon(
+                                    Icons.Rounded.PersonRemove,
+                                    contentDescription = tr(isRu, "Kick", "Исключить"),
+                                    tint = CueColors.NeonRed
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostScenariosControlCard(
+    isRu: Boolean,
+    context: Context,
+    scenarios: List<CueScenario>,
+    selectedTargetId: String,
+    members: List<RoomMemberSummary>,
+    isTransferring: Boolean
+) {
+    var delaySecText by remember { mutableStateOf("10") }
+    val targetLabel = remember(selectedTargetId, members, isRu) {
+        if (selectedTargetId == RoomMsgType.TARGET_ALL) {
+            tr(isRu, "ALL", "ВСЕ")
+        } else {
+            members.firstOrNull { it.clientId == selectedTargetId }?.deviceName?.take(16) ?: selectedTargetId
+        }
+    }
+
+    NeonCard(
+        modifier = Modifier.fillMaxWidth(),
+        borderColor = CueColors.NeonAmber.copy(alpha = 0.55f)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Rounded.Alarm, contentDescription = null, tint = CueColors.NeonAmber, modifier = Modifier.size(18.dp))
+            Text(
+                text = tr(
+                    isRu,
+                    "Assign & Armed Sync -> $targetLabel",
+                    "Назначение и Armed Sync -> $targetLabel"
+                ),
+                color = CueColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = tr(
+                isRu,
+                "1) Tap Assign so members review & approve consent (uploads media once). 2) Tap Arm Sync to fire at the exact same UTC second on all approved phones.",
+                "1) Нажмите «Назначить», чтобы участники увидели состав и дали согласие. 2) Нажмите «Arm Sync» для одновременного запуска по NTP-времени."
+            ),
+            color = CueColors.TextSecondary,
+            fontSize = 12.sp,
+            lineHeight = 17.sp
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = delaySecText,
+            onValueChange = { delaySecText = it.filter(Char::isDigit).take(5) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text(tr(isRu, "Sync countdown delay (sec)", "Задержка синхронного старта (сек)")) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            shape = RoundedCornerShape(12.dp),
+            colors = roomTextFieldColors()
+        )
+        Spacer(Modifier.height(10.dp))
+
+        if (scenarios.isEmpty()) {
+            Text(
+                text = tr(
+                    isRu,
+                    "No local scenarios yet. Create one in the Local tab first.",
+                    "Нет сохранённых сценариев. Сначала создайте сценарий во вкладке «Сценар.»."
+                ),
+                color = CueColors.TextSecondary,
+                fontSize = 12.sp
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                scenarios.forEach { sc ->
+                    val usesRoot = sc.postAction == PostScenarioAction.ROOT_SHUTDOWN ||
+                        sc.postAction == PostScenarioAction.ROOT_REBOOT
+                    NeonCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        containerColor = CueColors.SurfaceElevated,
+                        borderColor = if (usesRoot) CueColors.NeonRed.copy(alpha = 0.55f) else CueColors.BorderSubtle,
+                        contentPadding = 10.dp
+                    ) {
+                        Text(
+                            text = sc.name,
+                            color = CueColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = tr(
+                                isRu,
+                                "Actions: ${sc.actions.size}${if (sc.postAction != PostScenarioAction.NONE) " • ${sc.postAction.name}" else ""}",
+                                "Действий: ${sc.actions.size}${if (sc.postAction != PostScenarioAction.NONE) " • ${sc.postAction.name}" else ""}"
+                            ),
+                            color = if (usesRoot) CueColors.NeonRed else CueColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    RoomSessionManager.assignScenario(context, sc, selectedTargetId)
+                                },
+                                enabled = !isTransferring,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                border = BorderStroke(1.dp, CueColors.NeonCyan.copy(alpha = 0.65f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.NeonCyan)
+                            ) {
+                                Text(tr(isRu, "Assign", "Назначить"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+
+                            Button(
+                                onClick = {
+                                    val sec = (delaySecText.toIntOrNull() ?: 10).coerceIn(3, 86_400)
+                                    RoomSessionManager.sendArmSync(context, sc, sec, selectedTargetId)
+                                },
+                                enabled = !isTransferring,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CueColors.NeonAmber,
+                                    contentColor = CueColors.BgObsidian
+                                )
+                            ) {
+                                Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Arm Sync", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostLiveDirectorCard(
+    isRu: Boolean,
+    context: Context,
+    selectedTargetId: String,
+    members: List<RoomMemberSummary>
+) {
+    var selectedStream by remember { mutableStateOf(AudioStreamType.MUSIC) }
+    var strobeHz by remember { mutableFloatStateOf(6f) }
+    var ttsText by remember { mutableStateOf("") }
+    var overlayTitle by remember { mutableStateOf("CUESYNC") }
+    var overlayBody by remember { mutableStateOf("") }
+    var overlayMode by remember { mutableStateOf(OverlayMode.TEXT) }
+    val sliderValues = remember {
+        mutableStateMapOf(
+            AudioStreamType.MUSIC to 50f,
+            AudioStreamType.ALARM to 70f,
+            AudioStreamType.RING to 50f,
+            AudioStreamType.NOTIFICATION to 50f
+        )
+    }
+
+    val targetLabel = remember(selectedTargetId, members, isRu) {
+        if (selectedTargetId == RoomMsgType.TARGET_ALL) {
+            tr(isRu, "ALL", "ВСЕ")
+        } else {
+            members.firstOrNull { it.clientId == selectedTargetId }?.deviceName?.take(16) ?: selectedTargetId
+        }
+    }
+
+    NeonCard(
+        modifier = Modifier.fillMaxWidth(),
+        borderColor = CueColors.NeonViolet.copy(alpha = 0.55f)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = CueColors.NeonViolet, modifier = Modifier.size(18.dp))
+            Text(
+                text = tr(isRu, "Live Director -> $targetLabel", "Live Director -> $targetLabel"),
+                color = CueColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = tr(
+                isRu,
+                "Runs immediately on members who granted consent.",
+                "Выполняется сразу на телефонах участников, давших согласие."
+            ),
+            color = CueColors.TextSecondary,
+            fontSize = 11.sp
+        )
+        Spacer(Modifier.height(8.dp))
+
+        // Live Volume Sliders
+        listOf(AudioStreamType.MUSIC, AudioStreamType.ALARM).forEach { st ->
+            val v = sliderValues[st] ?: 50f
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("${tr(isRu, "Volume", "Громкость")} ${st.name}", color = CueColors.TextPrimary, fontSize = 12.sp)
+                Text("${v.roundToInt()}%", color = CueColors.NeonCyan, fontSize = 12.sp)
+            }
+            Slider(
+                value = v,
+                onValueChange = { sliderValues[st] = it },
+                onValueChangeFinished = {
+                    RoomSessionManager.sendLiveVolume(st, (sliderValues[st] ?: v).roundToInt(), selectedTargetId)
+                },
+                valueRange = 0f..100f,
+                colors = SliderDefaults.colors(
+                    thumbColor = if (st == AudioStreamType.ALARM) CueColors.NeonAmber else CueColors.NeonCyan,
+                    activeTrackColor = if (st == AudioStreamType.ALARM) CueColors.NeonAmber else CueColors.NeonCyan
+                )
+            )
+        }
+
+        // Sound stream + built-in presets
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = selectedStream == AudioStreamType.MUSIC,
+                onClick = { selectedStream = AudioStreamType.MUSIC },
+                label = { Text("MUSIC") },
+                colors = roomChipColors()
+            )
+            FilterChip(
+                selected = selectedStream == AudioStreamType.ALARM,
+                onClick = { selectedStream = AudioStreamType.ALARM },
+                label = { Text("ALARM") },
+                colors = roomChipColors()
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(BuiltInSoundId.entries) { sid ->
+                OutlinedButton(
+                    onClick = {
+                        RoomSessionManager.sendLiveAction(
+                            context,
+                            CueAction(
+                                type = ActionType.SOUND,
+                                builtInSound = sid,
+                                stream = selectedStream,
+                                durationMs = 2000L
+                            ),
+                            "Room ${sid.name}",
+                            selectedTargetId
+                        )
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    border = BorderStroke(1.dp, CueColors.NeonCyan.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.NeonCyan)
+                ) {
+                    Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(sid.name.replace('_', ' '), fontSize = 11.sp)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Torch / Strobe
+        Text(
+            text = "${tr(isRu, "Torch / Strobe", "Фонарик / Стробоскоп")} (${"%.0f".format(Locale.US, strobeHz)} Hz)",
+            color = CueColors.TextSecondary,
+            fontSize = 12.sp
+        )
+        Slider(
+            value = strobeHz,
+            onValueChange = { strobeHz = it },
+            valueRange = 1f..12f,
+            colors = SliderDefaults.colors(
+                thumbColor = CueColors.NeonAmber,
+                activeTrackColor = CueColors.NeonAmber
+            )
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(listOf(TorchPattern.STEADY, TorchPattern.STROBE, TorchPattern.SOS, TorchPattern.OFF)) { tp ->
+                OutlinedButton(
+                    onClick = {
+                        RoomSessionManager.sendLiveAction(
+                            context,
+                            CueAction(
+                                type = ActionType.TORCH,
+                                torchPattern = tp,
+                                strobeHz = strobeHz,
+                                durationMs = 3000L
+                            ),
+                            "Room Torch ${tp.name}",
+                            selectedTargetId
+                        )
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    border = BorderStroke(1.dp, CueColors.NeonAmber.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.NeonAmber)
+                ) {
+                    Icon(Icons.Rounded.FlashlightOn, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(tp.name, fontSize = 11.sp)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Vibration
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(listOf(VibratePreset.PULSE, VibratePreset.HEARTBEAT, VibratePreset.SOS, VibratePreset.CONTINUOUS)) { vp ->
+                OutlinedButton(
+                    onClick = {
+                        RoomSessionManager.sendLiveAction(
+                            context,
+                            CueAction(
+                                type = ActionType.VIBRATE,
+                                vibratePreset = vp,
+                                durationMs = 2500L
+                            ),
+                            "Room Vibrate ${vp.name}",
+                            selectedTargetId
+                        )
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    border = BorderStroke(1.dp, CueColors.NeonViolet.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.NeonViolet)
+                ) {
+                    Icon(Icons.Rounded.Vibration, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(vp.name, fontSize = 11.sp)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // TTS
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = ttsText,
+                onValueChange = { ttsText = it },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                label = { Text(tr(isRu, "Speak via TTS...", "Озвучить текст (TTS)..."), fontSize = 12.sp) },
+                shape = RoundedCornerShape(12.dp),
+                colors = roomTextFieldColors()
+            )
+            Button(
+                onClick = {
+                    val clean = ttsText.trim()
+                    if (clean.isEmpty()) return@Button
+                    RoomSessionManager.sendLiveAction(
+                        context,
+                        CueAction(type = ActionType.TTS, text = clean, stream = selectedStream),
+                        "Room TTS",
+                        selectedTargetId
+                    )
+                },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CueColors.NeonCyan,
+                    contentColor = CueColors.BgObsidian
+                )
+            ) {
+                Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Overlay / Fake Notification
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(listOf(OverlayMode.TEXT, OverlayMode.PRANK_UPDATE, OverlayMode.PRANK_LOW_BATTERY)) { om ->
+                FilterChip(
+                    selected = overlayMode == om,
+                    onClick = { overlayMode = om },
+                    label = { Text(om.name.replace('_', ' '), fontSize = 11.sp) },
+                    colors = roomChipColors()
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = overlayTitle,
+            onValueChange = { overlayTitle = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text(tr(isRu, "Title (Overlay / Notif)", "Заголовок (Оверлей / Уведомл.)"), fontSize = 12.sp) },
+            shape = RoundedCornerShape(12.dp),
+            colors = roomTextFieldColors()
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = overlayBody,
+            onValueChange = { overlayBody = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text(tr(isRu, "Message", "Текст сообщения"), fontSize = 12.sp) },
+            shape = RoundedCornerShape(12.dp),
+            colors = roomTextFieldColors()
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    RoomSessionManager.sendLiveAction(
+                        context,
+                        CueAction(
+                            type = ActionType.OVERLAY,
+                            overlayMode = overlayMode,
+                            title = overlayTitle,
+                            body = overlayBody,
+                            brightnessPercent = 85,
+                            durationMs = 5000L,
+                            closeOnDoubleTap = true
+                        ),
+                        "Room Overlay",
+                        selectedTargetId
+                    )
+                },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CueColors.NeonViolet,
+                    contentColor = CueColors.TextPrimary
+                )
+            ) {
+                Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(tr(isRu, "Overlay", "Оверлей"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+                onClick = {
+                    RoomSessionManager.sendLiveAction(
+                        context,
+                        CueAction(
+                            type = ActionType.FAKE_NOTIFICATION,
+                            title = overlayTitle.ifBlank { "CueSync" },
+                            body = overlayBody.ifBlank { "Room notification" },
+                            playNotificationSound = false
+                        ),
+                        "Room Fake Notif",
+                        selectedTargetId
+                    )
+                },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, CueColors.NeonCyan.copy(alpha = 0.6f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.NeonCyan)
+            ) {
+                Icon(Icons.Rounded.Notifications, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(tr(isRu, "Fake Notif", "Уведомл."), fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemberHeaderCard(
+    isRu: Boolean,
+    roomState: RoomUiState,
+    rootAllowed: Boolean,
+    onStopLocal: () -> Unit,
+    onLeave: () -> Unit
+) {
+    NeonCard(
+        modifier = Modifier.fillMaxWidth(),
+        borderColor = if (roomState.consentGranted) CueColors.NeonGreen else CueColors.NeonCyan
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = tr(isRu, "ROOM ${roomState.roomCode} (MEMBER)", "КОМНАТА ${roomState.roomCode} (УЧАСТНИК)"),
+                    color = CueColors.NeonCyan,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = tr(
+                        isRu,
+                        "Members online: ${roomState.members.size}",
+                        "Участников в комнате: ${roomState.members.size}"
+                    ),
+                    color = CueColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+            StatusPill(
+                text = if (roomState.clockSynced) "RTT ${roomState.rttMs}ms" else tr(isRu, "Sync...", "Синхр..."),
+                accentColor = if (roomState.clockSynced) CueColors.NeonGreen else CueColors.NeonAmber
+            )
+        }
+
+        if (roomState.lastStatus.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(text = roomState.lastStatus, color = CueColors.TextSecondary, fontSize = 12.sp)
+        }
+
+        if (roomState.isTransferring) {
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = CueColors.NeonCyan,
+                trackColor = CueColors.SurfaceElevated
+            )
+        }
+
+        if (rootAllowed) {
+            Spacer(Modifier.height(8.dp))
+            StatusPill(
+                text = tr(isRu, "Local Root power-off switch: ON", "Локальный тумблер Root-выкл: ВКЛ"),
+                accentColor = CueColors.NeonRed
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onStopLocal,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CueColors.NeonRed,
+                    contentColor = CueColors.TextPrimary
+                )
+            ) {
+                Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(tr(isRu, "STOP ALL", "СТОП ВСЁ"), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+            OutlinedButton(
+                onClick = onLeave,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, CueColors.BorderSubtle),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.TextPrimary)
+            ) {
+                Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(tr(isRu, "Leave", "Выйти"), fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemberConsentCard(
+    isRu: Boolean,
+    assignment: RoomScenarioPayload,
+    rootAllowedLocally: Boolean,
+    isTransferring: Boolean,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit
+) {
+    val sc = assignment.scenario
+    val usesRoot = sc.postAction == PostScenarioAction.ROOT_SHUTDOWN ||
+        sc.postAction == PostScenarioAction.ROOT_REBOOT
+
+    NeonCard(
+        modifier = Modifier.fillMaxWidth(),
+        borderColor = if (usesRoot) CueColors.NeonRed else CueColors.NeonAmber,
+        containerColor = (if (usesRoot) CueColors.NeonRed else CueColors.NeonAmber).copy(alpha = 0.08f)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (usesRoot) Icons.Rounded.PowerSettingsNew else Icons.Rounded.Warning,
+                contentDescription = null,
+                tint = if (usesRoot) CueColors.NeonRed else CueColors.NeonAmber,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = tr(isRu, "Host Assigned a Scenario — Review", "Хост прислал сценарий — проверьте"),
+                color = if (usesRoot) CueColors.NeonRed else CueColors.NeonAmber,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = sc.name,
+            color = CueColors.TextPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = tr(
+                isRu,
+                "Mode: ${sc.executionMode.name} • Actions: ${sc.actions.size} • Media files: ${assignment.mediaIds.size}",
+                "Режим: ${sc.executionMode.name} • Действий: ${sc.actions.size} • Медиафайлов: ${assignment.mediaIds.size}"
+            ),
+            color = CueColors.TextSecondary,
+            fontSize = 12.sp
+        )
+
+        Spacer(Modifier.height(8.dp))
+        sc.actions.forEachIndexed { idx, act ->
+            Text(
+                text = "${idx + 1}. ${act.type.name} (${act.stream.name}, ${act.durationMs / 1000}s)",
+                color = CueColors.TextPrimary,
+                fontSize = 12.sp
+            )
+        }
+
+        if (sc.postAction != PostScenarioAction.NONE) {
+            Spacer(Modifier.height(8.dp))
+            StatusPill(
+                text = "${tr(isRu, "After completion", "После завершения")}: ${sc.postAction.name}",
+                accentColor = if (usesRoot) CueColors.NeonRed else CueColors.NeonAmber
+            )
+            if (usesRoot) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (rootAllowedLocally) {
+                        tr(
+                            isRu,
+                            "Warning: this scenario will power off / reboot your phone via Root after a 3s grace delay.",
+                            "Внимание: после завершения сценарий выполнит реальное Root-выключение/перезагрузку через 3с."
+                        )
+                    } else {
+                        tr(
+                            isRu,
+                            "Note: Root power-off is OFF on your phone, so the shutdown step will be skipped safely.",
+                            "Локальный тумблер Root-выключения у вас выключен — шаг выключения будет безопасно пропущен."
+                        )
+                    },
+                    color = if (rootAllowedLocally) CueColors.NeonRed else CueColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = onDecline,
+                enabled = !isTransferring,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, CueColors.NeonRed),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.NeonRed)
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(tr(isRu, "Decline", "Отклонить"), fontWeight = FontWeight.Bold)
+            }
+            Button(
+                onClick = onAccept,
+                enabled = !isTransferring,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CueColors.NeonGreen,
+                    contentColor = CueColors.BgObsidian
+                )
+            ) {
+                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(tr(isRu, "Accept", "Принять"), fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemberStatusCard(
+    isRu: Boolean,
+    roomState: RoomUiState
+) {
+    NeonCard(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = if (roomState.consentGranted) {
+                tr(isRu, "Ready for Synchronized Cue", "Готов к синхронному запуску")
+            } else {
+                tr(isRu, "Waiting for Host Scenario", "Ожидание сценария от Хоста")
+            },
+            color = if (roomState.consentGranted) CueColors.NeonGreen else CueColors.TextPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = if (roomState.consentGranted) {
+                val approvedName = roomState.approvedAssignment?.scenario?.name
+                if (!approvedName.isNullOrBlank()) {
+                    tr(
+                        isRu,
+                        "Consent active for '$approvedName'. Live Director and Armed Sync commands from the Host are enabled.",
+                        "Согласие активно («$approvedName»). Команды Live Director и Armed Sync от Хоста разрешены."
+                    )
+                } else {
+                    tr(
+                        isRu,
+                        "Consent active. Waiting for Host command.",
+                        "Согласие активно. Ожидание команды Хоста."
+                    )
+                }
+            } else {
+                tr(
+                    isRu,
+                    "Commands from the Host are blocked until the Host assigns a scenario and you tap Accept.",
+                    "Команды Хоста заблокированы, пока он не пришлёт сценарий и вы не нажмёте «Принять»."
+                )
+            },
+            color = CueColors.TextSecondary,
+            fontSize = 13.sp,
+            lineHeight = 18.sp
+        )
+    }
+}
+
+@Composable
+private fun roomChipColors() = FilterChipDefaults.filterChipColors(
+    selectedContainerColor = CueColors.NeonCyan.copy(alpha = 0.2f),
+    selectedLabelColor = CueColors.NeonCyan,
+    labelColor = CueColors.TextSecondary
+)
+
+@Composable
+private fun roomTextFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = CueColors.NeonCyan,
+    unfocusedBorderColor = CueColors.BorderSubtle,
+    focusedLabelColor = CueColors.NeonCyan,
+    unfocusedLabelColor = CueColors.TextSecondary,
+    focusedTextColor = CueColors.TextPrimary,
+    unfocusedTextColor = CueColors.TextPrimary,
+    cursorColor = CueColors.NeonCyan
+)
