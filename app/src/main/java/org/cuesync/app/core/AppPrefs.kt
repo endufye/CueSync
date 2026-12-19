@@ -17,7 +17,8 @@ data class AppConfig(
 object AppPrefs {
     const val LANG_EN = "en"
     const val LANG_RU = "ru"
-    const val DEFAULT_RELAY_URL = "wss://app.ficha.website:8443/ws"
+    const val DEFAULT_RELAY_URL = "wss://endufyex.duckdns.org:8443/ws"
+    private const val LEGACY_DEFAULT_RELAY_URL = "wss://app.ficha.website:8443/ws"
 
     private const val PREFS_NAME = "cuesync_prefs"
     private const val KEY_LANGUAGE = "language_code"
@@ -31,10 +32,15 @@ object AppPrefs {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val lang = normalizeLanguage(sp.getString(KEY_LANGUAGE, LANG_EN))
         val selected = sp.getBoolean(KEY_LANGUAGE_SELECTED, false)
-        val relay = sp.getString(KEY_RELAY_URL, DEFAULT_RELAY_URL)
+        var relay = sp.getString(KEY_RELAY_URL, DEFAULT_RELAY_URL)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: DEFAULT_RELAY_URL
+
+        if (relay == LEGACY_DEFAULT_RELAY_URL) {
+            relay = DEFAULT_RELAY_URL
+            sp.edit().putString(KEY_RELAY_URL, relay).commit()
+        }
 
         _config.value = AppConfig(
             languageCode = lang,
@@ -50,10 +56,11 @@ object AppPrefs {
 
     fun getRelayUrl(context: Context): String {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return sp.getString(KEY_RELAY_URL, DEFAULT_RELAY_URL)
+        val saved = sp.getString(KEY_RELAY_URL, DEFAULT_RELAY_URL)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: DEFAULT_RELAY_URL
+        return if (saved == LEGACY_DEFAULT_RELAY_URL) DEFAULT_RELAY_URL else saved
     }
 
     fun wrapContextWithLocale(base: Context): Context {
