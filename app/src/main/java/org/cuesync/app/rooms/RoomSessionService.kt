@@ -32,27 +32,47 @@ class RoomSessionService : Service() {
             0
         }
 
+        // Android 12-17 contract: MUST call startForeground() before stopping if launched via startForegroundService()
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(this), fgsType)
-            serviceRunning = true
         } catch (t: Throwable) {
             AppLogger.e("RoomFGS", "startForeground failed", t)
-            serviceRunning = false
+            synchronized(stateLock) {
+                serviceRunning = false
+                startRequested = false
+                stopPending = false
+            }
             stopSelf()
             return START_NOT_STICKY
         }
 
         if (intent?.action == ACTION_LEAVE_ROOM) {
+            synchronized(stateLock) {
+                serviceRunning = false
+                startRequested = false
+                stopPending = false
+            }
             RoomSessionManager.disconnect(applicationContext, closeIfHost = false)
-            serviceRunning = false
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
-        // Prevent stuck FGS if room session already ended before onStartCommand ran
-        if (RoomSessionManager.uiState.value.state == RoomConnectionState.IDLE) {
-            serviceRunning = false
+        val shouldStopNow: Boolean
+        synchronized(stateLock) {
+            startRequested = false
+            val isIdle = RoomSessionManager.uiState.value.state == RoomConnectionState.IDLE
+            if (stopPending || isIdle) {
+                serviceRunning = false
+                stopPending = false
+                shouldStopNow = true
+            } else {
+                serviceRunning = true
+                shouldStopNow = false
+            }
+        }
+
+        if (shouldStopNow) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -61,7 +81,11 @@ class RoomSessionService : Service() {
     }
 
     override fun onDestroy() {
-        serviceRunning = false
+        synchronized(stateLock) {
+            serviceRunning = false
+            startRequested = false
+            stopPending = false
+        }
         super.onDestroy()
     }
 
@@ -88,21 +112,45 @@ class RoomSessionService : Service() {
         const val ACTION_START_OR_UPDATE = "org.cuesync.app.ROOM_FGS_START"
         const val ACTION_LEAVE_ROOM = "org.cuesync.app.ROOM_FGS_LEAVE"
 
+        private val stateLock = Any()
+
+        @Volatile
+        private var startRequested = false
+
         @Volatile
         private var serviceRunning = false
 
+        @Volatile
+        private var stopPending = false
+
         fun startOrUpdate(context: Context) {
             val appCtx = context.applicationContext
-            if (serviceRunning) {
+            val needStartService: Boolean
+            synchronized(stateLock) {
+                stopPending = false
+                if (serviceRunning) {
+                    needStartService = false
+                } else {
+                    startRequested = true
+                    needStartService = true
+                }
+            }
+
+            if (!needStartService) {
                 updateNotificationIfRunning(appCtx)
                 return
             }
+
             val intent = Intent(appCtx, RoomSessionService::class.java).apply {
                 action = ACTION_START_OR_UPDATE
             }
             runCatching {
                 ContextCompat.startForegroundService(appCtx, intent)
             }.onFailure { err ->
+                synchronized(stateLock) {
+                    startRequested = false
+                    stopPending = false
+                }
                 AppLogger.w("RoomFGS", "Could not start RoomSessionService: ${err.message}")
             }
         }
@@ -118,9 +166,30 @@ class RoomSessionService : Service() {
 
         fun stop(context: Context) {
             val appCtx = context.applicationContext
-            serviceRunning = false
-            runCatching {
-                appCtx.stopService(Intent(appCtx, RoomSessionService::class.java))
+            val canStopDirectly: Boolean
+            synchronized(stateLock) {
+                when {
+                    serviceRunning -> {
+                        serviceRunning = false
+                        startRequested = false
+                        stopPending = false
+                        canStopDirectly = true
+                    }
+                    startRequested -> {
+                        // Service was requested via startForegroundService() but hasn't hit onStartCommand() yet.
+                        // Do NOT call stopService() now or Android will throw ForegroundServiceDidNotStartInTimeException.
+                        stopPending = true
+                        canStopDirectly = false
+                    }
+                    else -> {
+                        canStopDirectly = false
+                    }
+                }
+            }
+            if (canStopDirectly) {
+                runCatching {
+                    appCtx.stopService(Intent(appCtx, RoomSessionService::class.java))
+                }
             }
         }
 
