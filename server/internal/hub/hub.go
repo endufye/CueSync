@@ -2,6 +2,7 @@ package hub
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,17 +19,19 @@ import (
 )
 
 const (
-	codeAlphabet       = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-	maxMessageBytes    = 512 * 1024 // 512 KB max JSON WS frame
-	writeWait          = 10 * time.Second
-	pongWait           = 45 * time.Second
-	pingPeriod         = 20 * time.Second
-	hostGracePeriod    = 30 * time.Second
-	roomIdleTTL        = 2 * time.Hour
-	sendQueueCapacity  = 64
-	maxRooms           = 150
-	maxMembersPerRoom  = 32
-	maxTotalClients    = 512
+	codeAlphabet        = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	maxMessageBytes     = 512 * 1024 // 512 KB max JSON WS frame
+	writeWait           = 10 * time.Second
+	pongWait            = 45 * time.Second
+	pingPeriod          = 20 * time.Second
+	hostGracePeriod     = 30 * time.Second
+	roomIdleTTL         = 2 * time.Hour
+	sendQueueCapacity   = 64
+	maxRooms            = 150
+	maxMembersPerRoom   = 32
+	maxTotalClients     = 512
+	maxMsgsPerSec       = 40
+	maxFailedAuthPerCon = 8
 )
 
 var upgrader = websocket.Upgrader{
@@ -53,6 +56,7 @@ type Client struct {
 	roomCode         string
 	consentGranted   bool
 	rootPowerAllowed bool
+	failedAuthCount  int
 }
 
 func (c *Client) sendEnvelope(env protocol.Envelope) bool {
@@ -131,7 +135,7 @@ func (h *Hub) AuthorizeHost(roomCode, token string) bool {
 	if !ok {
 		return false
 	}
-	return room.hostToken == token
+	return tokensEqual(room.hostToken, token)
 }
 
 func (h *Hub) AuthorizeParticipant(roomCode, token string) bool {
@@ -146,11 +150,11 @@ func (h *Hub) AuthorizeParticipant(roomCode, token string) bool {
 	if !ok {
 		return false
 	}
-	if room.hostToken == token {
+	if tokensEqual(room.hostToken, token) {
 		return true
 	}
 	for _, m := range room.members {
-		if m.token == token {
+		if tokensEqual(m.token, token) {
 			return true
 		}
 	}
@@ -198,6 +202,9 @@ func (c *Client) readPump() {
 		return c.conn.SetReadDeadline(time.Now().Add(pongWait))
 	})
 
+	windowStart := time.Now()
+	msgsInWindow := 0
+
 	for {
 		msgType, raw, err := c.conn.ReadMessage()
 		if err != nil {
@@ -206,6 +213,21 @@ func (c *Client) readPump() {
 		if msgType != websocket.TextMessage {
 			continue
 		}
+
+		now := time.Now()
+		if now.Sub(windowStart) >= time.Second {
+			windowStart = now
+			msgsInWindow = 0
+		}
+		msgsInWindow++
+		if msgsInWindow > maxMsgsPerSec {
+			c.sendEnvelope(protocol.Envelope{
+				Type:  protocol.TypeError,
+				Error: "rate limit exceeded",
+			})
+			break
+		}
+
 		var env protocol.Envelope
 		if err := json.Unmarshal(raw, &env); err != nil {
 			c.sendEnvelope(protocol.Envelope{
@@ -214,7 +236,9 @@ func (c *Client) readPump() {
 			})
 			continue
 		}
-		c.hub.handleEnvelope(c, env)
+		if !c.hub.handleEnvelope(c, env) {
+			break
+		}
 	}
 }
 
@@ -245,7 +269,8 @@ func (c *Client) writePump() {
 	}
 }
 
-func (h *Hub) handleEnvelope(c *Client, env protocol.Envelope) {
+// Returns false if the connection should be terminated (e.g. brute-force limit reached).
+func (h *Hub) handleEnvelope(c *Client, env protocol.Envelope) bool {
 	switch env.Type {
 	case protocol.TypeTimeSyncReq:
 		recvMs := time.Now().UnixMilli()
@@ -263,10 +288,10 @@ func (h *Hub) handleEnvelope(c *Client, env protocol.Envelope) {
 		h.handleCreateRoom(c, env)
 
 	case protocol.TypeJoinRoom:
-		h.handleJoinRoom(c, env)
+		return h.handleJoinRoom(c, env)
 
 	case protocol.TypeRejoinHost:
-		h.handleRejoinHost(c, env)
+		return h.handleRejoinHost(c, env)
 
 	case protocol.TypeLeaveRoom:
 		h.handleLeaveRoom(c)
@@ -299,6 +324,7 @@ func (h *Hub) handleEnvelope(c *Client, env protocol.Envelope) {
 			Error:     "unknown message type",
 		})
 	}
+	return true
 }
 
 func (h *Hub) handleCreateRoom(c *Client, env protocol.Envelope) {
@@ -341,13 +367,14 @@ func (h *Hub) handleCreateRoom(c *Client, env protocol.Envelope) {
 	}
 	h.rooms[code] = room
 	roster := room.buildRosterLocked()
+	clientID := c.id
 	h.mu.Unlock()
 
 	c.sendEnvelope(protocol.Envelope{
 		Type:         protocol.TypeRoomCreated,
 		RequestID:    env.RequestID,
 		RoomCode:     code,
-		ClientID:     c.id,
+		ClientID:     clientID,
 		Token:        token,
 		Role:         protocol.RoleHost,
 		ServerTimeMs: time.Now().UnixMilli(),
@@ -355,24 +382,30 @@ func (h *Hub) handleCreateRoom(c *Client, env protocol.Envelope) {
 	})
 }
 
-func (h *Hub) handleJoinRoom(c *Client, env protocol.Envelope) {
+func (h *Hub) handleJoinRoom(c *Client, env protocol.Envelope) bool {
 	code := strings.ToUpper(strings.TrimSpace(env.RoomCode))
 	h.mu.Lock()
 	if c.roomCode != "" {
 		h.mu.Unlock()
 		c.sendEnvelope(protocol.Envelope{Type: protocol.TypeError, RequestID: env.RequestID, Error: "already in a room"})
-		return
+		return true
 	}
 	room, ok := h.rooms[code]
 	if !ok {
+		c.failedAuthCount++
+		exceeded := c.failedAuthCount >= maxFailedAuthPerCon
 		h.mu.Unlock()
-		c.sendEnvelope(protocol.Envelope{Type: protocol.TypeError, RequestID: env.RequestID, Error: "room not found"})
-		return
+		errMsg := "room not found"
+		if exceeded {
+			errMsg = "too many failed room attempts"
+		}
+		c.sendEnvelope(protocol.Envelope{Type: protocol.TypeError, RequestID: env.RequestID, Error: errMsg})
+		return !exceeded
 	}
 	if len(room.members) >= maxMembersPerRoom {
 		h.mu.Unlock()
 		c.sendEnvelope(protocol.Envelope{Type: protocol.TypeError, RequestID: env.RequestID, Error: "room is full"})
-		return
+		return true
 	}
 
 	token := randomHex(16)
@@ -389,34 +422,48 @@ func (h *Hub) handleJoinRoom(c *Client, env protocol.Envelope) {
 	room.lastActivity = time.Now()
 	roster := room.buildRosterLocked()
 	recipients := room.allOnlineClientsLocked()
+	clientID := c.id
 	h.mu.Unlock()
 
 	c.sendEnvelope(protocol.Envelope{
 		Type:         protocol.TypeRoomJoined,
 		RequestID:    env.RequestID,
 		RoomCode:     code,
-		ClientID:     c.id,
+		ClientID:     clientID,
 		Token:        token,
 		Role:         protocol.RoleMember,
 		ServerTimeMs: time.Now().UnixMilli(),
 		Members:      roster,
 	})
 	broadcastRoomState(recipients, code, roster)
+	return true
 }
 
-func (h *Hub) handleRejoinHost(c *Client, env protocol.Envelope) {
+func (h *Hub) handleRejoinHost(c *Client, env protocol.Envelope) bool {
 	code := strings.ToUpper(strings.TrimSpace(env.RoomCode))
 	token := strings.TrimSpace(env.Token)
 
 	h.mu.Lock()
+	if c.roomCode != "" {
+		h.mu.Unlock()
+		c.sendEnvelope(protocol.Envelope{Type: protocol.TypeError, RequestID: env.RequestID, Error: "already in a room"})
+		return true
+	}
 	room, ok := h.rooms[code]
-	if !ok || room.hostToken != token {
+	if !ok || !tokensEqual(room.hostToken, token) {
+		c.failedAuthCount++
+		exceeded := c.failedAuthCount >= maxFailedAuthPerCon
 		h.mu.Unlock()
 		c.sendEnvelope(protocol.Envelope{Type: protocol.TypeError, RequestID: env.RequestID, Error: "cannot rejoin room"})
-		return
+		return !exceeded
 	}
 
 	oldHost := room.host
+	if oldHost != nil && oldHost != c {
+		oldHost.roomCode = ""
+		oldHost.role = ""
+	}
+
 	c.id = room.hostID
 	c.token = token
 	c.deviceName = sanitizeDeviceName(env.DeviceName, room.hostDeviceName)
@@ -429,6 +476,7 @@ func (h *Hub) handleRejoinHost(c *Client, env protocol.Envelope) {
 	room.lastActivity = time.Now()
 	roster := room.buildRosterLocked()
 	recipients := room.allOnlineClientsLocked()
+	clientID := c.id
 	h.mu.Unlock()
 
 	if oldHost != nil && oldHost != c {
@@ -439,13 +487,14 @@ func (h *Hub) handleRejoinHost(c *Client, env protocol.Envelope) {
 		Type:         protocol.TypeRoomJoined,
 		RequestID:    env.RequestID,
 		RoomCode:     code,
-		ClientID:     c.id,
+		ClientID:     clientID,
 		Token:        token,
 		Role:         protocol.RoleHost,
 		ServerTimeMs: time.Now().UnixMilli(),
 		Members:      roster,
 	})
 	broadcastRoomState(recipients, code, roster)
+	return true
 }
 
 func (h *Hub) handleLeaveRoom(c *Client) {
@@ -463,7 +512,6 @@ func (h *Hub) handleLeaveRoom(c *Client) {
 	}
 
 	if c.role == protocol.RoleHost && room.host == c {
-		// Explicit leave by Host closes the room cleanly
 		members := room.disconnectAllAndClearLocked()
 		delete(h.rooms, code)
 		h.mu.Unlock()
@@ -556,33 +604,29 @@ func (h *Hub) handleHostRoute(c *Client, env protocol.Envelope, requireConsent b
 		}
 	}
 	code := room.code
+	hostID := c.id
 	h.mu.Unlock()
 
 	outbound := protocol.Envelope{
 		Type:         env.Type,
 		RequestID:    env.RequestID,
 		RoomCode:     code,
-		ClientID:     c.id,
+		ClientID:     hostID,
 		ScenarioID:   env.ScenarioID,
 		ExecuteAtMs:  env.ExecuteAtMs,
 		ServerTimeMs: time.Now().UnixMilli(),
 		Payload:      env.Payload,
 	}
 
-	delivered := 0
 	for _, t := range targets {
-		if t.sendEnvelope(outbound) {
-			delivered++
-		}
+		t.sendEnvelope(outbound)
 	}
 
 	c.sendEnvelope(protocol.Envelope{
 		Type:      protocol.TypeAck,
 		RequestID: env.RequestID,
 		Message:   "delivered",
-		// Reuse ExecuteAtMs=0; status count in message
 	})
-	_ = delivered
 }
 
 func (h *Hub) handleStopAll(c *Client, env protocol.Envelope) {
@@ -602,13 +646,14 @@ func (h *Hub) handleStopAll(c *Client, env protocol.Envelope) {
 		targets = append(targets, m)
 	}
 	code := room.code
+	hostID := c.id
 	h.mu.Unlock()
 
 	stopMsg := protocol.Envelope{
 		Type:         protocol.TypeStopAll,
 		RequestID:    env.RequestID,
 		RoomCode:     code,
-		ClientID:     c.id,
+		ClientID:     hostID,
 		ServerTimeMs: time.Now().UnixMilli(),
 	}
 	for _, t := range targets {
@@ -633,17 +678,20 @@ func (h *Hub) handleConsentResponse(c *Client, env protocol.Envelope) {
 	roster := room.buildRosterLocked()
 	recipients := room.allOnlineClientsLocked()
 	code := room.code
+	clientID := c.id
+	deviceName := c.deviceName
+	rootAllowed := c.rootPowerAllowed
 	h.mu.Unlock()
 
 	if host != nil {
 		host.sendEnvelope(protocol.Envelope{
 			Type:             protocol.TypeConsentResponse,
 			RoomCode:         code,
-			ClientID:         c.id,
-			DeviceName:       c.deviceName,
+			ClientID:         clientID,
+			DeviceName:       deviceName,
 			ScenarioID:       env.ScenarioID,
 			Accepted:         &accepted,
-			RootPowerAllowed: &c.rootPowerAllowed,
+			RootPowerAllowed: &rootAllowed,
 			Message:          env.Message,
 		})
 	}
@@ -663,14 +711,16 @@ func (h *Hub) handleTelemetry(c *Client, env protocol.Envelope) {
 	room.lastActivity = time.Now()
 	host := room.host
 	code := room.code
+	clientID := c.id
+	deviceName := c.deviceName
 	h.mu.Unlock()
 
 	if host != nil {
 		host.sendEnvelope(protocol.Envelope{
 			Type:         protocol.TypeTelemetry,
 			RoomCode:     code,
-			ClientID:     c.id,
-			DeviceName:   c.deviceName,
+			ClientID:     clientID,
+			DeviceName:   deviceName,
 			ServerTimeMs: time.Now().UnixMilli(),
 			Payload:      env.Payload,
 		})
@@ -898,13 +948,21 @@ func randomHex(numBytes int) string {
 	return hex.EncodeToString(b)
 }
 
+func tokensEqual(a, b string) bool {
+	if a == "" || b == "" || len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
 func sanitizeDeviceName(raw, fallback string) string {
 	cleaned := strings.TrimSpace(raw)
 	if cleaned == "" {
 		return fallback
 	}
-	if len(cleaned) > 48 {
-		cleaned = cleaned[:48]
+	runes := []rune(cleaned)
+	if len(runes) > 48 {
+		cleaned = string(runes[:48])
 	}
 	return cleaned
 }
