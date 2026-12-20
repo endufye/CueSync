@@ -25,8 +25,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
-import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.Check
@@ -37,7 +35,6 @@ import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Send
@@ -45,7 +42,6 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -60,6 +56,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -76,6 +73,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.cuesync.app.bt.BtConnectionState
 import org.cuesync.app.bt.BtDeviceItem
 import org.cuesync.app.bt.BtSessionManager
@@ -116,6 +116,7 @@ private fun openBluetoothSettings(context: Context) {
 @Composable
 fun BluetoothRemoteScreen(languageCode: String) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val isRu = languageCode == AppPrefs.LANG_RU
 
     val btState by BtSessionManager.uiState.collectAsState()
@@ -145,6 +146,16 @@ fun BluetoothRemoteScreen(languageCode: String) {
     LaunchedEffect(Unit) {
         PostActionRunner.init(context)
         refreshBtInfo()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshBtInfo()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val btPermLauncher = rememberLauncherForActivityResult(
@@ -367,7 +378,8 @@ fun BluetoothRemoteScreen(languageCode: String) {
                                 context = context,
                                 cancelAlarms = true,
                                 stopTriggerMonitor = false,
-                                disconnectBt = false
+                                disconnectBt = false,
+                                disconnectRoom = false
                             )
                         },
                         onDisconnect = { BtSessionManager.disconnect(context) }
@@ -814,7 +826,7 @@ private fun TargetConnectedCard(
                 border = BorderStroke(1.dp, CueColors.BorderSubtle),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = CueColors.TextPrimary)
             ) {
-                Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(tr(isRu, "Disconnect", "Отключить"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             }
@@ -1491,6 +1503,14 @@ private fun ArmedBtSenderCard(
                             Spacer(Modifier.width(8.dp))
                             Button(
                                 onClick = {
+                                    if (sc.actions.isEmpty() && sc.postAction == PostScenarioAction.NONE) {
+                                        Toast.makeText(
+                                            context,
+                                            tr(isRu, "Add at least one action first", "Сначала добавьте хотя бы одно действие"),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        return@Button
+                                    }
                                     val delaySec = (delaySecText.toIntOrNull() ?: 10).coerceIn(2, 86_400)
                                     BtSessionManager.sendArmedScenario(context, sc, delaySec)
                                     Toast.makeText(
