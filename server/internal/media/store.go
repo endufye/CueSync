@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+const maxConcurrentUploads = 8
+
 var (
 	ErrTooLarge      = errors.New("media file exceeds max allowed size")
 	ErrEmptyFile     = errors.New("media file is empty")
@@ -33,6 +35,7 @@ type Entry struct {
 
 type Store struct {
 	mu            sync.Mutex
+	uploadSem     chan struct{}
 	baseDir       string
 	maxFileBytes  int64
 	maxTotalBytes int64
@@ -46,6 +49,7 @@ func NewStore(baseDir string, maxFileBytes, maxTotalBytes int64, ttl time.Durati
 		return nil, err
 	}
 	s := &Store{
+		uploadSem:     make(chan struct{}, maxConcurrentUploads),
 		baseDir:       baseDir,
 		maxFileBytes:  maxFileBytes,
 		maxTotalBytes: maxTotalBytes,
@@ -60,6 +64,13 @@ func NewStore(baseDir string, maxFileBytes, maxTotalBytes int64, ttl time.Durati
 func (s *Store) SaveStream(roomCode, rawExt, contentType string, r io.Reader) (*Entry, error) {
 	if !isSafeRoomCode(roomCode) {
 		return nil, ErrInvalidID
+	}
+
+	select {
+	case s.uploadSem <- struct{}{}:
+		defer func() { <-s.uploadSem }()
+	case <-time.After(2 * time.Second):
+		return nil, ErrQuotaExceeded
 	}
 
 	ext := sanitizeExt(rawExt)
@@ -250,6 +261,11 @@ func (s *Store) deleteEntryLocked(key string, e *Entry) {
 		s.totalBytes = 0
 	}
 	_ = os.Remove(e.FilePath)
+	// Remove parent room dir only if it became empty
+	dir := filepath.Dir(e.FilePath)
+	if dir != s.baseDir {
+		_ = os.Remove(dir)
+	}
 }
 
 func entryKey(roomCode, mediaID string) string {
